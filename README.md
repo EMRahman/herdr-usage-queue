@@ -96,16 +96,27 @@ bun herdr-app/install.ts --layout my-layout
 
 It copies `herdr-app/mods/usage-queue/` into `~/.config/herdr-app/mods/` and adds a 230px block
 to the sidebar of a personal layout (after Saved Prompts, or after the spaces and agents lists).
-It also installs the **usage-queue skill** for Claude Code (`~/.claude/skills/`) and, when
-`~/.codex` exists, Codex (`~/.codex/skills/`), so those agents can queue jobs for you
-([below](#queue-jobs-from-an-agent-or-the-command-line)). `--no-skill` leaves it out.
+It also installs the **usage-queue skill** and its short alias **uq** for Claude Code
+(`~/.claude/skills/`), and for Codex (`~/.codex/skills/`) and Antigravity
+(`~/.gemini/config/skills/`) when they're set up, so those agents can queue jobs for you
+([below](#queue-jobs-from-an-agent-or-the-command-line)). `--no-skill` leaves them out.
 To remove it, delete the `usage-queue` block from the layout file and the mod folder (and the
-skill's `usage-queue` folders).
+`usage-queue` and `uq` skill folders).
 
 ## Queue jobs from an agent or the command line
 
-Ask an agent with the skill to "queue this for later", or to "split this into PRs and queue them
-in order". It writes a self-contained prompt and queues the job with the mod's CLI. Jobs still
+Type **`/usage-queue`** or **`/uq`** in Claude Code or Antigravity (**`$usage-queue`** or **`$uq`**
+in Codex), followed by what to queue, `list`, or `status <id>`:
+
+```
+/uq fix the flaky auth test and open a PR
+/uq split this plan into PRs and queue them in order
+/uq list
+```
+
+Or just ask: "add this to my usage queue" works too. The agent writes a self-contained prompt and
+queues the job with the mod's CLI. `uq` only runs when typed; `usage-queue` also runs when
+you ask in your own words. Jobs still
 appear as **Needs allocation**: the agent queues, you allocate and launch.
 
 ```sh

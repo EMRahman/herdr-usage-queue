@@ -1,6 +1,6 @@
 ---
 name: usage-queue
-description: Queue coding-agent jobs in Herdr's Usage Queue to run later, when a subscription has allowance to spare, and check on queued jobs. Use when the user asks to queue, defer, schedule for later, "do this when there's allowance", split work into follow-up jobs or PRs to run after each other, or asks what's in the queue or how a queued job is going.
+description: Queue coding-agent jobs in Herdr's Usage Queue to run later, when a subscription has allowance to spare, and check on queued jobs. Use when the user says /usage-queue or /uq, asks to add something to their usage queue or queue, to queue, defer or backlog work, "do this when there's allowance", to split work into follow-up jobs or PRs to run in order, or asks what's in the queue or how a queued job is going.
 ---
 
 # Usage Queue
@@ -13,6 +13,16 @@ open and shepherd a PR.
 **You queue; the user allocates and launches.** A job you add appears in the queue as
 "Needs allocation" and does nothing until the user acts on it in Herdr. Say so when you report
 back.
+
+## As a command
+
+`/usage-queue <request>` or `/uq <request>` (in Codex, `$usage-queue` or `$uq`). The text after
+it is the request:
+
+- work to queue, e.g. `/uq fix the flaky auth test and open a PR` (use this conversation for
+  context when writing the prompt);
+- `list`, or nothing: run `list` and summarise what's waiting, working and needs the user;
+- `status <id>`: run `status` and summarise.
 
 ## The command
 
