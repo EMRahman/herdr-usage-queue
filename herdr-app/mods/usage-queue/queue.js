@@ -5,6 +5,7 @@ import { agentOf, estimators, modelOf, PERMISSION_PROFILES, poolFor, poolsOfAgen
 import { baseOf } from "./base.js";
 import { prModeOf } from "./review.js";
 import { better } from "./rule.js";
+import { TIMING } from "./timing.js";
 
 /** A job file's contents, checked. Returns { job } or { error }. */
 export function readJob(id, text) {
@@ -138,7 +139,7 @@ export function proposeRoute(catalog, estimate, pools, judged, permissions = "de
   return scored.length ? { ...scored[0].route } : null;
 }
 
-export const SETTLE_MS = 10 * 60_000;
+export const SETTLE_MS = TIMING.settleMs.def;
 
 /**
  * Pools something launched or resumed on within `settleMs`: readings lag use, so the next launch
@@ -157,21 +158,65 @@ export function settlingPools(state, judged = {}, now = Date.now(), settleMs = S
     .map((entry) => entry.launched.pool));
 }
 
+// --- How many Auto jobs run at once ---
+
+/** How many Auto jobs may run at once: one per coding agent (the default), or, more
+ *  aggressively, one per model of each agent. Several models of one agent can share an allowance
+ *  (all Claude models do), so "model" spends it faster. */
+export const PARALLEL = {
+  agent: { label: "One per agent", text: "one job per coding agent at a time" },
+  model: { label: "One per model", text: "one job per model at a time, so an agent's models can run side by side" },
+};
+
+export const parallelOf = (state) => (state?.parallel === "model" ? "model" : "agent");
+
+/** The slot a route takes: its agent, or with "model", its agent and model. */
+export const slotOf = (route, mode) => (mode === "model" ? `${route.agent} · ${route.model}` : route.agent);
+
+/** A run counts as starting until its agent is first seen working, for at most this long. */
+export const STARTING_MS = 2 * 60_000;
+
+/** Whether a launched job still takes its slot: its agent is starting, working or waiting on a
+ *  prompt, or it's braked and will resume. A job you took over or marked finished doesn't. */
+export function holdsSlot(entry, status, now = Date.now()) {
+  const run = entry?.launched;
+  if (!run?.route || run.takenOver || run.markedFinishedAt || run.pr?.phase === "merged") return false;
+  if (run.braked || status === "working" || status === "blocked") return true;
+  return !run.worked && status !== null && now - run.at < STARTING_MS;
+}
+
+/** The slots taken now, slot → the job taking it. `agentStatus` is each launched job's agent
+ *  status by job id (null: the agent is gone; undefined: not found yet). */
+export function takenSlots(jobs, state, agentStatus, now = Date.now()) {
+  const mode = parallelOf(state);
+  const taken = new Map();
+  for (const job of jobs) {
+    const entry = state.jobs?.[job.id];
+    if (holdsSlot(entry, agentStatus[job.id], now)) taken.set(slotOf(entry.launched.route, mode), job);
+  }
+  return taken;
+}
+
 /**
  * Scheduled jobs ("launch when there's allowance") to launch now: approved, not launched, their
- * route's light not red; by priority, at most one per pool, and none on a pool something launched
- * on within `settleMs` (readings lag use). Nothing while paused.
+ * route's light not red; by priority, at most one per pool, none on a pool something launched
+ * on within `settleMs` (readings lag use), and none whose slot (`busy`: its agent, or its agent
+ * and model) a running job holds. Nothing while paused.
  */
-export function dueToLaunch(jobs, state, catalog, pools, judged, now = Date.now(), settleMs = SETTLE_MS) {
+export function dueToLaunch(jobs, state, catalog, pools, judged, now = Date.now(), settleMs = SETTLE_MS, busy = new Set()) {
   if (state.paused) return [];
   const settling = settlingPools(state, judged, now, settleMs);
+  const taken = new Set(busy);
+  const mode = parallelOf(state);
   const due = [];
   for (const job of classify(jobs, state).queued) {
     const allocation = allocationFor(job, state);
     if (!allocation?.auto || blockedBy(job, jobs, state)) continue;
     const { pool, judgement } = routeStatus(catalog, allocation.route, pools, judged, job.permissions);
-    if (!pool || judgement.light === "red" || settling.has(pool.id)) continue;
+    const slot = slotOf(allocation.route, mode);
+    if (!pool || judgement.light === "red" || settling.has(pool.id) || taken.has(slot)) continue;
     settling.add(pool.id);
+    taken.add(slot);
     due.push(job);
   }
   return due;

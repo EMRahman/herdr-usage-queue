@@ -17,6 +17,21 @@ export const MIN_JOB_COST = 5;
 /** Allowance the queue never spends, per window kind: your interactive work keeps priority. */
 export const RESERVE = { "5h": 25, weekly: 15, daily: 15, monthly: 10, other: 15 };
 
+/** The reserves you can choose in Settings, in points. Lower is more aggressive. */
+export const RESERVE_CHOICES = { "5h": [10, 15, 25, 35, 50], weekly: [5, 10, 15, 25, 35] };
+
+/** The reserve in force: the defaults, with the 5h and weekly figures saved in Settings
+ *  (state.reserve) over them. */
+export function reserveOf(state) {
+  const saved = state?.reserve ?? {};
+  const reserve = { ...RESERVE };
+  for (const kind of Object.keys(RESERVE_CHOICES)) {
+    const pct = saved[kind];
+    if (Number.isFinite(pct) && pct >= 0 && pct <= 90) reserve[kind] = pct;
+  }
+  return reserve;
+}
+
 const KIND_LENGTH = { "5h": 5 * HOUR, weekly: 7 * DAY, daily: DAY, monthly: 30 * DAY };
 
 /** A window's kind from its label or a provider's kind word ("5h session", "Weekly",

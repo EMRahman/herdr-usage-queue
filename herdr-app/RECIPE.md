@@ -14,8 +14,9 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   there is one. It's a weighted share of the sidebar (`weight: 0.35`, `min: 90`), so it resizes
   like the lists. `chrome` background, 1px `border` line above.
 - **Header**, 34px, 16px left padding, 8px right: `Usage Queue` at 11.5px medium in `dim`
-  a **Dependency map** button (shown once there's a job) and an **Add a job** button. Each is a
-  24px square, radius 6, with a 14px icon: the mod's own `map.svg`, and `plus.svg`.
+  a **Dependency map** button (shown once there's a job), a **Settings** button and an **Add a
+  job** button. Each is a 24px square, radius 6, with a 14px icon: the mod's own `map.svg`,
+  `settings.svg` and `plus.svg`.
   When any job is on Auto, a "Pause auto" switch sits at the right of the "Waiting for another
   job" heading, or below the header at the right when no job is waiting.
   While paused it reads "Paused · resume" in yellow.
@@ -31,7 +32,8 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   - **Saved allocation** shows two buttons, 22px tall, 7px side padding, radius 5, 11.5px medium on `raised`:
     **Auto** and **Launch**. Launch is `dim` and does nothing on red. A job on Auto shows one
     highlighted button instead, `accent` text and border on `selected`: "Auto in 2h 10m" (the
-    time to the next reset), "Auto now", or "Paused".
+    time to the next reset), "Auto now", "Auto in line" (a running job holds its slot), or
+    "Paused".
   - Job files that can't be read show as `dim` rows with a red dot and the error.
   - Below the queue, a "Launched" heading (11px medium `dim`) and the last five launched jobs in
     `muted` with how long ago.
@@ -49,6 +51,17 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
     radius 6) for the chosen one.
   - Footer buttons include **Delete job**, **Save allocation**, **Auto** and **Launch**.
     Saved allocations can be cleared, and scheduled jobs show **Cancel Auto**.
+- **Settings** (520px, `popover`), from the gear: "Usage Queue settings" (15px semibold), then
+  sections of 24px chips, each with a `dim` line on what it does: **Auto launches** (On /
+  Paused, the same switch as "Pause auto"), **How many Auto jobs run at once** (One per agent /
+  One per model), **Reserve** (5-hour: 10–50%, weekly: 5–35%; saved as `"reserve"` in
+  `state.json`, and the lights and brake use it at once), **Timing** (each setting from
+  `timing.js`: its label in `muted`, chips of its choices, its explanation in `dim`; saved as
+  `"timing"` in `state.json`, used from the next check), **GitHub** (`budget.js`: what's
+  watched now, its calls an hour and the share of your limit, the same with every queued PR job
+  open, what one open PR costs and how many would use the whole REST limit; yellow from 50%, red
+  from 100%; then `gh api rate_limit` as it stands, read when the dialog opens, with **Check
+  again**), and **Files** (Open data folder).
 - **The dependency map** (`popover`, sized to the map: at most 90% of the window, at least
   600×280, centered): "Dependency map" (15px semibold), a
   legend with counts (Working in `working`, Waiting in `dim`, Merged / done in green), and a
@@ -109,6 +122,11 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
 - **Auto**: with allowance now (light not red), the same as Launch. Otherwise the job waits;
   each minute the queue launches Auto jobs whose light has left red, by priority, at most one
   per pool, and none on a pool something launched on in the last 10 minutes. Never on red.
+  Settings' **How many Auto jobs run at once** (`"parallel"` in `state.json`) limits that:
+  **One per agent** (default) or **One per model**. A launched job holds its slot while its agent is
+  starting (until first seen working, at most 2 minutes), working, waiting on a prompt, or
+  braked; not once you take it over or mark it finished, or its PR is merged. An Auto job
+  behind a held slot shows "Auto in line" (map: "Auto after <job>"). Launch by hand isn't limited.
 - **PR and reviews** (`"pr"`, or "When it's done" in the dialogs: No PR / Open a PR / PR +
   merge on 👍): the launch adds instructions to the prompt (commit, push the branch, `gh pr
   create`, don't merge). The sidebar copy then checks every 30s which agent is in the worktree
