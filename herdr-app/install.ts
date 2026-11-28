@@ -3,12 +3,14 @@
 //
 //   bun herdr-app/install.ts [--layout <name>] [--no-skill]
 //
-// Also installs the usage-queue skill for Claude Code (and Codex, when ~/.codex exists), so an
-// agent can queue jobs with the mod's cli.js. --no-skill leaves it out.
+// Also installs the usage-queue skill and its /uq alias for Claude Code, and for Codex and
+// Antigravity when they're set up, so an agent can queue jobs with the mod's cli.js (see
+// skills/build.ts). --no-skill leaves them out.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { type Agent, skillFiles } from "./skills/build.ts";
 
 const MOD = "usage-queue";
 const home = resolve(process.env.HERDR_APP_HOME || join(homedir(), ".config", "herdr-app"));
@@ -85,23 +87,34 @@ function shownLayout(): string | null {
   }
 }
 
-/** Where agents look for skills: Claude Code always, Codex when it's set up. */
-function skillFolders(): string[] {
+/** Where each coding agent looks for skills: Claude Code always; Codex and Antigravity when set up. */
+function skillRoots(): [Agent, string][] {
   const claude = resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
   const codex = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
-  return [join(claude, "skills", MOD), ...(existsSync(codex) ? [join(codex, "skills", MOD)] : [])];
+  const gemini = resolve(process.env.GEMINI_HOME || join(homedir(), ".gemini"));
+  return [
+    ["claude", join(claude, "skills")],
+    ...(existsSync(codex) ? [["codex", join(codex, "skills")] as [Agent, string]] : []),
+    ...(existsSync(gemini) ? [["antigravity", join(gemini, "config", "skills")] as [Agent, string]] : []),
+  ];
 }
 
-/** Writes the skill with the command filled in: this Bun and the installed cli.js, both absolute,
- *  so it works from any agent's shell whatever its PATH. */
-function installSkill() {
+const AGENT_NAME: Record<Agent, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
+
+/** Writes the skill and its /uq alias for each agent, with the command filled in: this Bun and the
+ *  installed cli.js, both absolute, so it works from any agent's shell whatever its PATH. */
+function installSkills() {
   const quote = (s: string) => (/^[\w./~-]+$/.test(s) ? s : `"${s}"`);
   const cli = `${quote(process.execPath)} ${quote(join(destination, "cli.js"))}`;
-  const text = readFileSync(SKILL, "utf8").replaceAll("{{cli}}", cli);
-  for (const folder of skillFolders()) {
-    mkdirSync(folder, { recursive: true });
-    const wrote = writeIfChanged(join(folder, "SKILL.md"), text);
-    console.log(`${wrote ? "Installed" : "Already installed:"} the usage-queue skill in ${folder}`);
+  const template = readFileSync(SKILL, "utf8");
+  for (const [agent, root] of skillRoots()) {
+    let wrote = false;
+    for (const [path, text] of Object.entries(skillFiles(template, cli, agent))) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      wrote = writeIfChanged(join(root, path), text) || wrote;
+    }
+    const call = agent === "codex" ? "$usage-queue and $uq" : "/usage-queue and /uq";
+    console.log(`${wrote ? "Installed" : "Already installed:"} ${call} for ${AGENT_NAME[agent]} in ${root}`);
   }
 }
 
@@ -132,7 +145,7 @@ function install() {
     if (check.exitCode !== 0) throw new Error(`herdr-app check failed:\n${check.stderr.toString() || check.stdout.toString()}`);
   }
 
-  if (!process.argv.includes("--no-skill")) installSkill();
+  if (!process.argv.includes("--no-skill")) installSkills();
 
   const tree = JSON.parse(readFileSync(layoutPath, "utf8")) as LayoutNode;
   // Reinstalling puts the block back in its place, as a weighted share (earlier installs used
