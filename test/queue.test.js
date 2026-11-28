@@ -252,6 +252,10 @@ describe("how many Auto jobs run at once", () => {
     expect(holdsSlot(entry({ worked: false, at: now - 30_000 }), undefined, now)).toBe(true);   // just launched
     expect(holdsSlot(entry({ worked: false, at: now - STARTING_MS }), undefined, now)).toBe(false);
     expect(holdsSlot(entry({ worked: false, at: now - 30_000 }), null, now)).toBe(false);       // agent gone
+    // Resumed or restarted after a brake: starting again, even from a launch long ago.
+    expect(holdsSlot(entry({ worked: false, resumedAt: now - 30_000 }), undefined, now)).toBe(true);
+    expect(holdsSlot(entry({ worked: true, resumedAt: now - 30_000 }), "idle", now)).toBe(true);
+    expect(holdsSlot(entry({ resumedAt: now - STARTING_MS }), "idle", now)).toBe(false);
     expect(holdsSlot(entry({ takenOver: true }), "working", now)).toBe(false);                   // you're driving
     expect(holdsSlot(entry({ markedFinishedAt: 1 }), "working", now)).toBe(false);
     expect(holdsSlot(entry({ pr: { phase: "merged" } }), "working", now)).toBe(false);

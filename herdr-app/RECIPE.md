@@ -124,7 +124,7 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   per pool, and none on a pool something launched on in the last 10 minutes. Never on red.
   Settings' **How many Auto jobs run at once** (`"parallel"` in `state.json`) limits that:
   **One per agent** (default) or **One per model**. A launched job holds its slot while its agent is
-  starting (until first seen working, at most 2 minutes), working, waiting on a prompt, or
+  starting (the first 2 minutes after a launch, resume or restart), working, waiting on a prompt, or
   braked; not once you take it over or mark it finished, or its PR is merged. An Auto job
   behind a held slot shows "Auto in line" (map: "Auto after <job>"). Launch by hand isn't limited.
 - **PR and reviews** (`"pr"`, or "When it's done" in the dialogs: No PR / Open a PR / PR +

@@ -173,7 +173,8 @@ export const parallelOf = (state) => (state?.parallel === "model" ? "model" : "a
 /** The slot a route takes: its agent, or with "model", its agent and model. */
 export const slotOf = (route, mode) => (mode === "model" ? `${route.agent} · ${route.model}` : route.agent);
 
-/** A run counts as starting until its agent is first seen working, for at most this long. */
+/** A run counts as starting for this long after it launched or was resumed: its agent may not be
+ *  found yet, or not yet show as working. */
 export const STARTING_MS = 2 * 60_000;
 
 /** Whether a launched job still takes its slot: its agent is starting, working or waiting on a
@@ -182,7 +183,9 @@ export function holdsSlot(entry, status, now = Date.now()) {
   const run = entry?.launched;
   if (!run?.route || run.takenOver || run.markedFinishedAt || run.pr?.phase === "merged") return false;
   if (run.braked || status === "working" || status === "blocked") return true;
-  return !run.worked && status !== null && now - run.at < STARTING_MS;
+  // A resume or restart starts the agent again: it keeps the slot while it gets going, as a launch does.
+  const startedAt = Math.max(run.at, run.resumedAt ?? 0);
+  return status !== null && now - startedAt < STARTING_MS;
 }
 
 /** The slots taken now, slot → the job taking it. `agentStatus` is each launched job's agent
