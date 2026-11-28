@@ -35,13 +35,20 @@ See [DESIGN.md](DESIGN.md) for the design and what's still to come.
    on a `queue/<job>-<time>` branch from the remote's latest default branch (`origin/main`), then
    starts the agent there in a background space with the prompt as its first message.
 
+   **Settings** (the gear in the panel's header) sets how many Auto jobs run at once:
+   **One per agent** (the default) runs one Claude, one Codex and one Antigravity job at a
+   time; **One per model** also lets an agent's models run side by side (a Sonnet and an Opus
+   job, say). That's more aggressive: Claude's models (and Codex's) all draw on one allowance. The
+   next Auto job takes the slot once the running one stops working. Launch by hand isn't
+   limited, and Auto launches on one subscription are still spaced 10 minutes apart (a Timing setting).
+
    If allowance reaches its reserve or the reading goes stale, the queue interrupts a working
    agent and resumes it when allowance returns. The row shows the brake status. **Pause auto**
    also pauses resumes. **Let it finish** in the launched job dialog overrides the brake for
    that run.
 
 4. **PR and reviews** (optional, set per job under "When it's done"): **Open a PR** has the agent
-   open a pull request when it's done. The queue then checks it on GitHub every 30 seconds and
+   open a pull request when it's done. The queue then checks it on GitHub every 30 seconds (a Timing setting) and
    sends new review comments back to the agent, up to 3 rounds, each ending in
    `@codex review`. **PR + merge on 👍** also merges it once it gets a 👍 (a 👍 reaction, an
    approving review, or Codex's "Didn't find any major issues"). New comments after the third
@@ -61,8 +68,8 @@ See [DESIGN.md](DESIGN.md) for the design and what's still to come.
    just merged. With Auto on, it launches by itself once both the job it waits for is finished
    and there's allowance. The sidebar groups blocked jobs under **Waiting for another job**,
    with "… · after <job>" on each row. A PR the queue stopped working on
-   (it needs you, or nothing happened for a day) is still checked every 10 minutes for two
-   weeks, so merging it yourself starts the jobs waiting on it. To let them go without a merge,
+   (it needs you, or nothing happened for a day) is still checked every minute for 12 hours
+   (both Timing settings), so merging it yourself starts the jobs waiting on it. To let them go without a merge,
    click **Mark finished** in the launched job's dialog, or **Mark <job> finished** in the
    waiting job's.
 
@@ -75,6 +82,33 @@ To change a job's prompt before it launches, click **Edit prompt** under it in t
 then **Save prompt**. That rewrites the job file. Editing a job file, there or by hand, resets its
 allocation and Auto setting. Its queue row shows **Needs allocation**.
 
+## Settings
+
+The gear in the panel's header opens **Settings**, saved in `state.json`:
+
+- **Auto launches**: On or Paused (the same as **Pause auto**).
+- **How many Auto jobs run at once**: One per agent, or One per model.
+- **Reserve**: the allowance the queue never spends, for the 5-hour and weekly windows.
+- **Timing**, each with its default:
+
+  | Setting | Default | Choices |
+  |---|---|---|
+  | Check allowance every | 1m | 30s, 1m, 2m, 5m |
+  | Space launches on one subscription by | 10m | 5m, 10m, 15m, 30m |
+  | Check open PRs every | 30s | 30s, 1m, 2m, 5m |
+  | Stop watching a quiet job after | 1d | 12h, 1d, 3d, 1w |
+  | Check stopped PRs every | 1m | 1m, 5m, 10m, 30m |
+  | Keep checking stopped PRs for | 12h | 12h, 1d, 3d, 1w, 2w |
+  | Give up tidying a merged job after | 1w | 1d, 3d, 1w, 2w |
+
+- **GitHub**: what the queue's PR checks cost an hour against your GitHub limits (5,000 REST
+  requests and 5,000 GraphQL points an hour for most accounts), for what it's watching now and
+  with every queued PR job's PR open too, plus your limits as they stand (`gh api rate_limit`,
+  which is free). Each open PR is checked with 4 REST calls and 1 GraphQL query, so at 30s about
+  10 open PRs would use the whole REST limit. That limit is shared with everything using your
+  `gh` sign-in, the agents included.
+- **Files**: opens the data folder.
+
 ## The lights
 
 One per coding agent at the top of the queue, and one beside each job:
@@ -83,7 +117,7 @@ One per coding agent at the top of the queue, and one beside each job:
 |---|---|---|
 | 🟢 Ready | Allowance would reset unused if not spent | Yes |
 | 🟡 Open | Above the reserve, but nothing is going to waste | Yes, it spends allowance you might want later |
-| 🔴 Not yet | At or below the reserve (5h: 25%, weekly: 15%) | No |
+| 🔴 Not yet | At or below the reserve (by default 5h: 25%, weekly: 15%; change it in Settings) | No |
 
 Hover a light for the numbers.
 

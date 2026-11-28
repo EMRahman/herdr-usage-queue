@@ -4,7 +4,7 @@ import { exec } from "herdr";
 import { readPR } from "./review.js";
 
 async function gh(cwd, args, timeout = 60_000) {
-  const r = await exec("gh", args, { cwd, timeout });
+  const r = await exec("gh", args, { ...(cwd ? { cwd } : {}), timeout });
   return { ok: r.code === 0, out: r.stdout, err: r.stderr.trim().split("\n").at(-1) ?? "" };
 }
 
@@ -49,6 +49,15 @@ export async function prState(cwd, number) {
 /** The PR's state and head commit: { state, headRefOid }. */
 export async function prHead(cwd, number) {
   return (await json(cwd, ["pr", "view", String(number), "--json", "state,headRefOid"])) ?? {};
+}
+
+/** Your hourly limits now: { rest, graphql }, each { limit, remaining, used, reset (s) }. Asking
+ *  doesn't count against them. */
+export async function rateLimit() {
+  const r = await gh(undefined, ["api", "rate_limit"], 20_000);
+  if (!r.ok) throw new Error(r.err || "gh api rate_limit failed");
+  const { resources } = JSON.parse(r.out);
+  return { rest: resources.core, graphql: resources.graphql };
 }
 
 /** Merges the PR the way the repo allows: squash, else a merge commit, else rebase. */

@@ -197,7 +197,12 @@ more, and comes after v1.
 
 ### 4. Limits
 
-- **One running job per pool** at first (`concurrency` setting later).
+- **Slots**: Auto runs one job per coding agent at a time, or, if you choose **One per model**
+  (`state.parallel: "model"`), one per agent and model. Per model is the more aggressive
+  choice: one subscription's models share a pool, so they spend it together. A launched job
+  holds its slot while its agent is starting, working, waiting on a prompt, or braked; not once
+  you've taken it over or marked it finished, or its PR is merged. Resumes don't need a slot:
+  the braked job still holds its own. Launch by hand isn't limited.
 - **Settle time**: after a dispatch, the pool is held for `settle` (default 10 min), because
   readings lag behind use. The hold ends early once that job has finished (PR merged, marked
   finished, or its agent worked and stopped) and the pool has a reading taken after that.
@@ -206,6 +211,10 @@ more, and comes after v1.
   not inflate it. The estimate is the median of recent clean runs (default 5 points before any
   history). It decides whether a job fits; it is not what protects the reserve.
 - **Pause switch** stops every dispatch; jobs just stay queued.
+- **Settings** (the gear in the panel): Pause, slots, the 5h and weekly reserves
+  (`state.reserve`), and the timings in `timing.js` (`state.timing`: how often allowance and
+  PRs are checked, the settle time, and how long quiet jobs, stopped PRs and cleanups are
+  kept at), saved in `state.json`. The other reserves keep their defaults.
 
 ### 5. Brake
 

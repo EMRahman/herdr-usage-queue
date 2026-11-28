@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  checkIn, CONTRACT_FRESH_MS, contractUsable, DAY, HOUR, judgeAll, judgePool, poolsFromContract, poolsFromReport, windowKind,
+  checkIn, CONTRACT_FRESH_MS, contractUsable, DAY, HOUR, judgeAll, judgePool, poolsFromContract, poolsFromReport, RESERVE, reserveOf,
+  windowKind,
 } from "../herdr-app/mods/usage-queue/rule.js";
 
 // The design doc's example: 2026-11-26 22:52 UTC.
@@ -225,5 +226,16 @@ describe("checkIn", () => {
     expect(checkIn(undefined, "usage-queue", true, NOW)).toEqual({ "usage-queue": NOW });
     expect(checkIn({ other: 1, "usage-queue": 2 }, "usage-queue", true, NOW)).toEqual({ other: 1, "usage-queue": NOW });
     expect(checkIn({ other: 1, "usage-queue": 2 }, "usage-queue", false, NOW)).toEqual({ other: 1 });
+  });
+});
+
+describe("reserveOf", () => {
+  test("the defaults, with the 5h and weekly figures from Settings over them", () => {
+    expect(reserveOf({})).toEqual(RESERVE);
+    expect(reserveOf({ reserve: { "5h": 10, weekly: 5 } })).toEqual({ ...RESERVE, "5h": 10, weekly: 5 });
+  });
+
+  test("ignores figures out of range, of other kinds, or not numbers", () => {
+    expect(reserveOf({ reserve: { "5h": 95, weekly: "5", daily: 1 } })).toEqual(RESERVE);
   });
 });

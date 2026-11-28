@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_CATALOG, estimateArgv, launchArgv, mergeCatalog, poolFor } from "../herdr-app/mods/usage-queue/catalog.js";
 import { estimatePrompt, parseEstimate } from "../herdr-app/mods/usage-queue/estimate.js";
 import {
-  agentLights, allocationFor, classify, dueToLaunch, estimatorChoices, jobText, newestFirst, pinnedRoute, proposeRoute, readJob, routeStatus,
+  agentLights, allocationFor, classify, dueToLaunch, estimatorChoices, holdsSlot, jobText, newestFirst, pinnedRoute, proposeRoute, readJob,
+  routeStatus, STARTING_MS, takenSlots,
 } from "../herdr-app/mods/usage-queue/queue.js";
 
 const catalog = mergeCatalog(null);
@@ -212,6 +213,62 @@ describe("dueToLaunch", () => {
     const marked = state();
     marked.jobs.x = { launched: { pool: "claude", at: 1_000, markedFinishedAt: 3 * 60_000 } };
     expect(due(marked, 4 * 60_000)).toEqual(["a"]);
+  });
+});
+
+describe("how many Auto jobs run at once", () => {
+  const route = (agent, model) => ({ agent, model, effort: "medium" });
+  // Two Antigravity models on separate pools, so the per-pool settle period doesn't hide the slot rule.
+  const jobs = [
+    { id: "neon", hash: "neon", priority: 1, createdAt: 1 },
+    { id: "opus", hash: "opus", priority: 2, createdAt: 2 },
+    { id: "neon2", hash: "neon2", priority: 3, createdAt: 3 },
+  ];
+  const state = (extra = {}) => ({ jobs: {
+    neon: { approval: { hash: "neon", auto: true, route: route("agy", "gemini-4-neon") } },
+    opus: { approval: { hash: "opus", auto: true, route: route("agy", "claude-opus-5-5") } },
+    neon2: { approval: { hash: "neon2", auto: true, route: route("agy", "gemini-4-neon") } },
+  }, ...extra });
+  const judged = { "antigravity/gemini-models": j("green"), "antigravity/claude-and-gpt-models": j("green") };
+  const due = (s, busy) => dueToLaunch(jobs, s, catalog, pools, judged, 0, undefined, busy).map((x) => x.id);
+
+  test("one per agent by default; one per model when asked", () => {
+    expect(due(state())).toEqual(["neon"]);
+    expect(due(state({ parallel: "model" }))).toEqual(["neon", "opus"]);
+  });
+
+  test("a slot a running job holds is skipped", () => {
+    expect(due(state(), new Set(["agy"]))).toEqual([]);
+    expect(due(state({ parallel: "model" }), new Set(["agy · gemini-4-neon"]))).toEqual(["opus"]);
+  });
+
+  test("a launched job holds its slot while starting, working, waiting on a prompt or braked", () => {
+    const now = 10 * 60_000;
+    const entry = (extra = {}) => ({ launched: { route: route("claude", "sonnet"), at: now - 5 * 60_000, worked: true, ...extra } });
+    expect(holdsSlot(entry(), "working", now)).toBe(true);
+    expect(holdsSlot(entry(), "blocked", now)).toBe(true);
+    expect(holdsSlot(entry(), "idle", now)).toBe(false);
+    expect(holdsSlot(entry({ braked: { at: 1 } }), "idle", now)).toBe(true);
+    expect(holdsSlot(entry({ worked: false, at: now - 30_000 }), undefined, now)).toBe(true);   // just launched
+    expect(holdsSlot(entry({ worked: false, at: now - STARTING_MS }), undefined, now)).toBe(false);
+    expect(holdsSlot(entry({ worked: false, at: now - 30_000 }), null, now)).toBe(false);       // agent gone
+    // Resumed or restarted after a brake: starting again, even from a launch long ago.
+    expect(holdsSlot(entry({ worked: false, resumedAt: now - 30_000 }), undefined, now)).toBe(true);
+    expect(holdsSlot(entry({ worked: true, resumedAt: now - 30_000 }), "idle", now)).toBe(true);
+    expect(holdsSlot(entry({ resumedAt: now - STARTING_MS }), "idle", now)).toBe(false);
+    expect(holdsSlot(entry({ takenOver: true }), "working", now)).toBe(false);                   // you're driving
+    expect(holdsSlot(entry({ markedFinishedAt: 1 }), "working", now)).toBe(false);
+    expect(holdsSlot(entry({ pr: { phase: "merged" } }), "working", now)).toBe(false);
+  });
+
+  test("taken slots follow the mode", () => {
+    const js = [{ id: "x" }, { id: "y" }];
+    const s = (parallel) => ({ parallel, jobs: {
+      x: { launched: { route: route("claude", "sonnet"), at: 0, worked: true } },
+      y: { launched: { route: route("claude", "opus"), at: 0, worked: true } },
+    } });
+    expect([...takenSlots(js, s(), { x: "working", y: "idle" }).keys()]).toEqual(["claude"]);
+    expect([...takenSlots(js, s("model"), { x: "working", y: "working" }).keys()]).toEqual(["claude · sonnet", "claude · opus"]);
   });
 });
 

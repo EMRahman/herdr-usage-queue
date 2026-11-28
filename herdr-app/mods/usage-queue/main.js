@@ -20,16 +20,19 @@ import { agentOf, estimatorEffort, launchArgv, mergeCatalog, modelOf, PERMISSION
 import { cleanUpMerged, cleanupEntry } from "./cleanup.js";
 import { SIZES, SIZE_TEXT } from "./estimate.js";
 import { dependencyMap } from "./graph.js";
-import { fetchPR, findPR, mergePR, myLogin, prHead, prState } from "./github.js";
+import { fetchPR, findPR, mergePR, myLogin, prHead, prState, rateLimit } from "./github.js";
+import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.js";
 import { buildEstimatePrompt, jobTask, launchJob, runEstimate } from "./launch.js";
 import { MAX_ROUNDS, reviewStep, roundMessage, sendArgs } from "./review.js";
 import {
   agentLights, allocationFor, blockedBy, brakeSteps, canBrake, canWaitFor, classify, dueToLaunch, estimatorChoices,
-  finishedAt, isFinished, jobId, newestFirst, jobText, pinnedRoute, proposeRoute, routeOptions, routeStatus, settlingPools, waitFor,
+  finishedAt, holdsSlot, isFinished, jobId, newestFirst, jobText, PARALLEL, parallelOf, pinnedRoute, proposeRoute, routeOptions,
+  routeStatus, settlingPools, slotOf, takenSlots, waitFor,
 } from "./queue.js";
 import { activeRepos, mainCheckout } from "./repos.js";
-import { judgeAll } from "./rule.js";
+import { judgeAll, RESERVE, RESERVE_CHOICES, reserveOf } from "./rule.js";
 import { suggestTitle, titleChoices } from "./title.js";
+import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
   deleteJob, ensureFolders, expandHome, loadCatalog, loadDraft, loadJobs, loadState, paths, readPools, record, saveDraft,
   rewriteJob, updateState, writeNewJob,
@@ -38,18 +41,14 @@ import { ago, duration } from "./time.js";
 
 const ID = "usage-queue";
 const REVISION = `${ID}.revision`;
-const POLL_MS = 60_000;
-/** How often a PR (or the branch, before it has one) is checked on GitHub: on every 30 s tick.
- *  Just under 30 s, so a tick that fires a few ms early isn't skipped. */
-const PR_POLL_MS = 25_000;
-/** A PR watch with nothing happening for this long stops. */
-const WATCH_FOR_MS = 24 * 3_600_000;
+/** The timings in force (Settings; see timing.js): how often things are checked, and for how long. */
+const timing = () => timingOf(data.state);
+/** Timers tick a little early or late: a check due within this much of its time goes now. */
+const TICK_SLACK_MS = 5_000;
 const PR_DONE = new Set(["merged", "closed", "needs-you", "ended"]);
 /** A PR the queue stopped working on but that's still open: checked now and then for a merge,
  *  so a job waiting on it starts when you merge it yourself. */
 const PR_LATE = new Set(["needs-you", "ended"]);
-const LATE_POLL_MS = 60_000;
-const LATE_FOR_MS = 12 * 3_600_000;
 const PR_MODE_TEXT = { off: "No PR", review: "Open a PR", merge: "PR + merge on 👍" };
 const BUSY_MS = 50_000;
 /** How long after typing in the prompt stops the title is suggested again. */
@@ -119,7 +118,7 @@ async function refreshReadings() {
   } finally {
     reading = false;
   }
-  data.judged = judgeAll(data.pools);
+  data.judged = judgeAll(data.pools, Date.now(), reserveOf(data.state));
   changed();
 }
 
@@ -132,7 +131,7 @@ const hasRunning = () => data.jobs.some((job) => {
   if (!canBrake(entry) || (launched.noBrake && !launched.braked)) return false;
   const { status } = jobAgent(launched);
   return launched.braked || status === "working" || status === "blocked"
-    || Date.now() - launched.at < POLL_MS;
+    || Date.now() - launched.at < timing().pollMs;
 });
 
 /** Brakes active jobs first, then gives jobs resuming and new Auto launches the shared pool slots. */
@@ -142,12 +141,43 @@ async function dispatch() {
   try {
     await refreshReadings();
     await applyBrakes();
-    for (const job of dueToLaunch(data.jobs, data.state, data.catalog, data.pools, data.judged)) {
+    for (const job of dueNow()) {
       await doLaunch({ id: job.id, hash: job.hash, auto: true });
     }
   } finally {
     dispatching = false;
   }
+}
+
+/** Auto jobs to launch now (see dueToLaunch). */
+const dueNow = () => dueToLaunch(data.jobs, data.state, data.catalog, data.pools, data.judged, Date.now(), timing().settleMs,
+  new Set(busySlots().keys()));
+
+/** The slots running jobs hold now, slot → job (see takenSlots), with those of launches under way. */
+function busySlots() {
+  const statuses = {};
+  for (const job of data.jobs) {
+    const entry = jobState(job.id);
+    if (holdsSlot(entry, "working")) statuses[job.id] = jobAgent(entry.launched).status;
+  }
+  const taken = takenSlots(data.jobs, data.state, statuses);
+  const mode = parallelOf(data.state);
+  for (const id of running.launches.keys()) {
+    const job = jobById(id);
+    const route = job && allocationFor(job, data.state)?.route;
+    if (route) taken.set(slotOf(route, mode), job);
+  }
+  return taken;
+}
+
+/** Why an Auto job with allowance hasn't launched: a running job holds its slot. */
+const inLineText = (holder) => `Launches by itself once ${holder.title} stops working: Auto runs ${PARALLEL[parallelOf(data.state)].text}.`;
+
+/** The running job an Auto job waits for a free slot behind, or null. */
+function slotHolder(job, busy = busySlots()) {
+  const route = allocationFor(job, data.state)?.route;
+  const holder = route ? busy.get(slotOf(route, parallelOf(data.state))) : null;
+  return holder && holder.id !== job.id ? holder : null;
 }
 
 const jobById = (id) => data.jobs.find((j) => j.id === id) ?? null;
@@ -220,7 +250,7 @@ async function doLaunch({ id, hash, auto = false }) {
   if (judgement.light === "red") {
     return notify({ title: `${job.title}: not yet`, body: judgement.reason, level: "warning" });
   }
-  if (auto && (settlingPools(data.state, data.judged).has(pool.id) || poolBusy(pool.id))) return;
+  if (auto && (settlingPools(data.state, data.judged, Date.now(), timing().settleMs).has(pool.id) || poolBusy(pool.id) || slotHolder(job))) return;
   running.launches.set(id, pool.id);
   changed();
   try {
@@ -360,11 +390,11 @@ async function resumeJob(job, launched, agent) {
 async function applyBrakes() {
   const statuses = Object.fromEntries(data.jobs.filter((job) => canBrake(jobState(job.id)))
     .map((job) => [job.id, jobAgent(jobState(job.id).launched).status]));
-  for (const { job } of brakeSteps(data.jobs, data.state, data.judged, statuses)) {
+  for (const { job } of brakeSteps(data.jobs, data.state, data.judged, statuses, Date.now(), timing().settleMs)) {
     const launched = jobState(job.id).launched;
     if (!launched || running.reviews.has(job.id) || running.deletions.has(job.id) || running.allocations.has(job.id)) continue;
     const { agent, status } = jobAgent(launched);
-    const [action] = brakeSteps([job], data.state, data.judged, { [job.id]: status });
+    const [action] = brakeSteps([job], data.state, data.judged, { [job.id]: status }, Date.now(), timing().settleMs);
     if (!action) continue;
     const { step, reason } = action;
     if ((step === "resume" || step === "restart") && poolBusy(launched.pool)) continue;
@@ -452,11 +482,11 @@ async function watchPRs() {
     const { agent, status } = jobAgent(launched);
     if (agent && agent.address !== w.terminal) await patchWatch(id, { terminal: agent.address });
     if (status === "working" && !w.worked) await patchWatch(id, { worked: true });
-    if (now - (polledAt.get(id) ?? 0) < PR_POLL_MS) continue;
+    if (now - (polledAt.get(id) ?? 0) < timing().prPollMs - TICK_SLACK_MS) continue;
     polledAt.set(id, now);
-    if (!jobState(id).launched?.braked && now - (w.changedAt ?? launched.at) > WATCH_FOR_MS) {
+    if (!jobState(id).launched?.braked && now - (w.changedAt ?? launched.at) > timing().watchForMs) {
       await patchWatch(id, { phase: "ended" });
-      notify({ title: `Stopped watching: ${job.title}`, body: "Nothing happened for a day.", level: "info" });
+      notify({ title: `Stopped watching: ${job.title}`, body: `Nothing happened for ${duration(timing().watchForMs)}.`, level: "info" });
       continue;
     }
     const idle = status === null || status === "idle" || status === "done";
@@ -542,8 +572,8 @@ async function watchPRs() {
 
 /** A PR the queue stopped working on: merged or closed since, by you? */
 async function lateCheck(job, launched, w, now) {
-  if (!w.number || now - (w.changedAt ?? launched.at) > LATE_FOR_MS) return;
-  if (now - (polledAt.get(job.id) ?? 0) < LATE_POLL_MS) return;
+  if (!w.number || now - (w.changedAt ?? launched.at) > timing().lateForMs) return;
+  if (now - (polledAt.get(job.id) ?? 0) < timing().latePollMs - TICK_SLACK_MS) return;
   polledAt.set(job.id, now);
   try {
     const state = await prState(launched.folder, w.number);
@@ -561,10 +591,6 @@ async function lateCheck(job, launched, w, now) {
 
 // --- After a merge: the job's worktree and branches (see cleanup.js) ---
 
-/** A merged job's leftovers are retried this often while they have to wait. */
-const CLEANUP_RETRY_MS = 2 * 60_000;
-/** After this long, a cleanup that still has to wait is given up (and you're told). */
-const CLEANUP_FOR_MS = 7 * 24 * 3_600_000;
 const CLOSING = "Closing its space first.";
 const cleanupTriedAt = new Map();
 /** Terminals of spaces closed for a cleanup, by worktree folder: it waits until they stop. */
@@ -663,7 +689,7 @@ async function runCleanups() {
     for (const entry of Object.values(data.state.cleanups ?? {})) {
       const now = Date.now();
       if (now - (cleanupTriedAt.get(entry.branch) ?? 0) < CLEANUP_RETRY_MS) continue;
-      const late = now - entry.at > CLEANUP_FOR_MS;
+      const late = now - entry.at > timing().cleanupForMs;
       // While its agent works or its space is on screen, wait without asking GitHub.
       const busy = folderUse(entry.folder).busy;
       if (busy && !late) continue;
@@ -671,7 +697,7 @@ async function runCleanups() {
       let result;
       try {
         if (late) {
-          result = { status: "kept", reason: `Gave up after a week of waiting${busy ? `: ${busy}` : "."}`, removed: [] };
+          result = { status: "kept", reason: `Gave up after ${duration(timing().cleanupForMs)} of waiting${busy ? `: ${busy}` : "."}`, removed: [] };
         } else {
           const repo = expandHome(entry.repo);
           const head = await prHead(repo, entry.number);
@@ -722,7 +748,7 @@ async function markFinished(job, on) {
  *  that's what a job waiting on it waits for. */
 async function trackFinish(id, launched) {
   const activeAt = launched.resumedAt ?? launched.at;
-  if (launched.braked || launched.finishedAt || Date.now() - activeAt > WATCH_FOR_MS) return;
+  if (launched.braked || launched.finishedAt || Date.now() - activeAt > timing().watchForMs) return;
   const { agent, status } = jobAgent(launched);
   const changes = {};
   if (agent && agent.address !== launched.terminal) changes.terminal = agent.address;
@@ -807,6 +833,25 @@ async function setAuto(job, auto) {
   changed();
 }
 
+async function setParallel(mode) {
+  data.state = await updateState((s) => { s.parallel = mode; });
+  await record({ type: "parallel", mode });
+  changed();
+}
+
+async function setReserve(kind, pct) {
+  data.state = await updateState((s) => { s.reserve = { ...(s.reserve ?? {}), [kind]: pct }; });
+  data.judged = judgeAll(data.pools, Date.now(), reserveOf(data.state));
+  await record({ type: "reserve", kind, pct });
+  changed();
+}
+
+async function setTiming(key, ms) {
+  data.state = await updateState((s) => { s.timing = { ...(s.timing ?? {}), [key]: ms }; });
+  await record({ type: "timing", key, ms });
+  changed();
+}
+
 async function setPaused(paused) {
   data.state = await updateState((s) => { s.paused = paused; });
   await record({ type: paused ? "paused" : "resumed" });
@@ -821,7 +866,7 @@ function requestLaunch(job, cx, auto = false) {
 function autoLaunch(job, cx) {
   cx.spawn(async (cx) => {
     await setAuto(job, true);
-    if (!dispatching && dueToLaunch(data.jobs, data.state, data.catalog, data.pools, data.judged).includes(job)) {
+    if (!dispatching && dueNow().includes(job)) {
       requestLaunch(job, cx, true);
     }
   });
@@ -984,7 +1029,9 @@ function mapStatus(t, { job, stage }) {
   if (!allocation) return { text: "Needs allocation", color: t.dim };
   const j = jobLight(job);
   if (allocation.auto) {
-    return { text: data.state.paused ? "Auto · paused" : j.light === "red" ? `Auto ${whenOpen(j)}`.trim() : "Auto now", color: t.accent };
+    const holder = !data.state.paused && j.light !== "red" ? slotHolder(job) : null;
+    return { text: data.state.paused ? "Auto · paused" : j.light === "red" ? `Auto ${whenOpen(j)}`.trim()
+      : holder ? `Auto after ${holder.title}` : "Auto now", color: t.accent };
   }
   return j.light === "red" ? { text: "Not yet · no allowance", color: t.dim } : { text: "Ready to launch", color: LIGHT[j.light] };
 }
@@ -997,6 +1044,7 @@ export default class UsageQueue extends View {
     if (p.dialog === "add") return this.initAdd(cx);
     if (p.dialog === "job") return this.initJob(cx);
     if (p.dialog === "map") return loadIfNeeded(cx);
+    if (p.dialog === "settings") return this.initSettings(cx);
 
     if (checking()) return;
     workers++;
@@ -1015,8 +1063,14 @@ export default class UsageQueue extends View {
       await refreshReadings();
       cx.notify();
     });
-    cx.timer.every(POLL_MS, (cx) => cx.spawn(dispatch));
-    // Launched jobs' PRs: each is checked on GitHub every 30 seconds (see watchPRs).
+    // Checks allowance as often as Settings says: the timer ticks often, and dispatch goes when due.
+    let dispatchedAt = Date.now();
+    cx.timer.every(TICK_SLACK_MS, (cx) => {
+      if (Date.now() - dispatchedAt < timing().pollMs - TICK_SLACK_MS / 2) return;
+      dispatchedAt = Date.now();
+      cx.spawn(dispatch);
+    });
+    // Launched jobs' PRs: each is checked on GitHub as often as Settings says, 30 s at most (see watchPRs).
     // Then merged jobs' worktrees and branches go (see runCleanups).
     cx.timer.every(30_000, (cx) => cx.spawn(async () => {
       await watchPRs();
@@ -1059,6 +1113,10 @@ export default class UsageQueue extends View {
     openOverlay({ mod: ID, kind: "dialog", width: Math.round(w), height: Math.round(h), props: { dialog: "map" } });
   }
 
+  openSettings() {
+    openOverlay({ mod: ID, kind: "dialog", width: 520, height: 0.8, props: { dialog: "settings" } });
+  }
+
   openAdd() {
     openOverlay({ mod: ID, kind: "dialog", width: 560, height: 0.85, props: { dialog: "add" } });
   }
@@ -1082,7 +1140,7 @@ export default class UsageQueue extends View {
     }));
   }
 
-  jobRow(t, job, kind, wait = null) {
+  jobRow(t, job, kind, wait = null, slots = undefined) {
     const s = jobState(job.id);
     const allocation = allocationFor(job, data.state);
     const j = kind === "launched" ? { light: s.launched?.light ?? "yellow", reason: "" } : jobLight(job);
@@ -1092,11 +1150,14 @@ export default class UsageQueue extends View {
       const busy = running.launches.has(job.id) || running.allocations.has(job.id);
       const auto = allocation.auto;
       const red = j.light === "red";
+      const holder = auto && !wait && !red && !data.state.paused ? slotHolder(job, slots) : null;
       right = busy
         ? div().text_size(11.5).text_color(t.muted).frames(SPINNER, 90)
         : auto
-          ? rowButton(t, `auto-${job.id}`, data.state.paused ? "Paused" : wait ? "Auto after" : `Auto ${red ? whenOpen(j) : "now"}`.trim(), true,
-            `Launches by itself ${wait ? `once ${wait.job.title} is finished and ` : "when "}there's allowance${data.state.paused ? " (scheduled launches are paused)" : ""}.${wait ? ` ${waitText}` : ""} Now: ${j.reason}\nClick to cancel.`,
+          ? rowButton(t, `auto-${job.id}`, data.state.paused ? "Paused" : wait ? "Auto after" : holder ? "Auto in line"
+            : `Auto ${red ? whenOpen(j) : "now"}`.trim(), true,
+            holder ? `${inLineText(holder)} Now: ${j.reason}\nClick to cancel.`
+              : `Launches by itself ${wait ? `once ${wait.job.title} is finished and ` : "when "}there's allowance${data.state.paused ? " (scheduled launches are paused)" : ""}.${wait ? ` ${waitText}` : ""} Now: ${j.reason}\nClick to cancel.`,
             (cx) => cx.spawn(async () => setAuto(job, false)), true)
           : h_flex().gap(4).flex_none()
             .child(rowButton(t, `auto-${job.id}`, "Auto", true, data.state.paused
@@ -1166,6 +1227,10 @@ export default class UsageQueue extends View {
         .rounded(6).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Dependency map: what's working, what's waiting, and what's merged").on_click(() => this.openMap())
         .child(svg("mods/usage-queue/map.svg").size(14))))
+      .child(div().id("open-settings").size(24).flex_none().flex().items_center().justify_center().rounded(6)
+        .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip("Settings: pause Auto, how many jobs run at once, the reserve").on_click(() => this.openSettings())
+        .child(svg("mods/workspace-chrome/settings.svg").size(14)))
       .child(div().id("add-job").size(24).flex_none().flex().items_center().justify_center().rounded(6)
           .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip(draft ? "Add a job (continue your draft)" : "Add a job").on_click(() => this.openAdd())
@@ -1173,10 +1238,11 @@ export default class UsageQueue extends View {
 
     // Ready jobs keep the queue's order; waiting ones go newest first, so the oldest is at the bottom.
     const rows = [], waiting = [];
+    const slots = busySlots();
     for (const job of lists.queued) {
       const wait = blockedBy(job, data.jobs, data.state);
       if (wait) waiting.push({ job, wait });
-      else rows.push(this.jobRow(t, job, "queued", wait));
+      else rows.push(this.jobRow(t, job, "queued", wait, slots));
     }
     const byJob = new Map(waiting.map((w) => [w.job, w.wait]));
     const waitingRows = newestFirst(waiting.map((w) => w.job)).map((job) => this.jobRow(t, job, "queued", byJob.get(job)));
@@ -1305,6 +1371,116 @@ export default class UsageQueue extends View {
       .child(h_flex().pt(12).child(div().flex_1()).child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
   }
 
+  // ---------- Settings ----------
+
+  initSettings(cx) {
+    loadIfNeeded(cx);
+    if (!checking()) this.readRateLimit(cx);
+  }
+
+  /** Your GitHub limits as they stand (asking is free). */
+  readRateLimit(cx) {
+    this.rate = { reading: true };
+    cx.spawn(async (cx) => {
+      try { this.rate = await rateLimit(); } catch (e) { this.rate = { error: String(e?.message ?? e) }; }
+      cx.notify();
+    });
+  }
+
+  /** The GitHub section: what the queue's checks cost an hour now and with every queued PR job
+   *  open, against your limits, and those limits as they stand. */
+  githubSection(t) {
+    const live = this.rate?.rest ? this.rate : null;
+    const limit = live ? { rest: live.rest.limit, graphql: live.graphql.limit } : GITHUB_LIMIT;
+    const g = githubLoad(data.jobs, data.state, timing(), limit);
+    const pct = (load) => Math.max(load.rest / limit.rest, load.graphql / limit.graphql) * 100;
+    const tone = (load) => (pct(load) >= 100 ? LIGHT.red : pct(load) >= 50 ? LIGHT.yellow : t.muted);
+    const line = (load) => `about ${thousands(load.rest)} REST and ${thousands(load.graphql)} GraphQL calls an hour (${Math.round(pct(load))}% of your limit)`;
+    const c = g.counts;
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    const inFlight = [plural(c.openPR, "open PR"), plural(c.awaitingPR, "job waiting for its PR", "jobs waiting for their PRs"),
+      plural(c.stoppedPR, "stopped PR"), plural(c.cleanup, "cleanup")].join(", ");
+    const rows = [
+      div().text_size(12).text_color(t.muted).child(`Watching now: ${inFlight}.`),
+      div().pt(2).text_size(12).text_color(tone(g.now)).child(`That's ${line(g.now)}.`),
+    ];
+    if (c.queuedPR) {
+      rows.push(div().pt(6).text_size(12).text_color(tone(g.possible))
+        .child(`With the ${plural(c.queuedPR, "queued job")} set to open a PR open too: ${line(g.possible)}.`));
+    }
+    rows.push(div().pt(6).text_size(11.5).text_color(t.dim).child(
+      `Each open PR costs about ${thousands(g.perOpenPR.rest)} REST and ${thousands(g.perOpenPR.graphql)} GraphQL calls an hour, checked every ${shortDuration(timing().prPollMs)}: `
+      + `about ${g.maxOpenPRs} open at once would use your whole REST limit. Check open PRs less often to watch more.`));
+    const reset = (r) => duration(Math.max(0, r.reset * 1000 - Date.now()));
+    rows.push(h_flex().pt(8).gap(8).items_center()
+      .child(div().flex_1().min_w(0).text_size(11.5).text_color(this.rate?.error ? LIGHT.yellow : t.dim).child(
+        this.rate?.reading ? "Reading your GitHub limits…"
+          : this.rate?.error ? `Couldn't read your GitHub limits: ${this.rate.error}`
+          : live ? `GitHub now: ${thousands(live.rest.remaining)} of ${thousands(live.rest.limit)} REST left (resets in ${reset(live.rest)}), `
+            + `${thousands(live.graphql.remaining)} of ${thousands(live.graphql.limit)} GraphQL (resets in ${reset(live.graphql)}). `
+            + "Shared with everything using your gh sign-in, the agents included."
+          : ""))
+      .child(chip(t, "rate-refresh", "Check again", false, (_e, cx) => this.readRateLimit(cx), "Read your limits from GitHub again (free)")));
+    return rows;
+  }
+
+  renderSettings(t) {
+    const p = props();
+    const set = (fn) => (_e, cx) => cx.spawn(async () => { await fn(); cx.notify(); });
+    const note = (text) => div().pt(6).text_size(11.5).text_color(t.dim).child(text);
+    const mode = parallelOf(data.state);
+    const reserve = reserveOf(data.state);
+    const reserveRow = (kind, label) => h_flex().pt(4).gap(6).items_center().flex_wrap()
+      .child(div().w(110).flex_none().text_size(12).text_color(t.muted).child(label))
+      .children(RESERVE_CHOICES[kind].map((pct) => chip(t, `reserve-${kind}-${pct}`, `${pct}%`, reserve[kind] === pct,
+        set(() => setReserve(kind, pct)), pct === RESERVE[kind] ? "The default" : null)));
+    const body = [
+      this.section(t, "Auto launches"),
+      h_flex().gap(6).items_center()
+        .child(chip(t, "auto-on", "On", !data.state.paused, set(() => setPaused(false))))
+        .child(chip(t, "auto-paused", "Paused", Boolean(data.state.paused), set(() => setPaused(true)))),
+      note("Paused stops Auto launches, and resumes after a brake. Launch by hand still works."),
+
+      this.section(t, "How many Auto jobs run at once"),
+      h_flex().gap(6).items_center().children(Object.entries(PARALLEL).map(([m, { label, text }]) =>
+        chip(t, `parallel-${m}`, label, mode === m, set(() => setParallel(m)), `Auto launches ${text}.`))),
+      note(mode === "model"
+        ? "More aggressive: a Sonnet and an Opus job can run at once, and on one subscription they draw on the same allowance. The reserve still holds, but the brake can overshoot it further with more agents working."
+        : "Careful: one job per coding agent at a time. The next Auto job for that agent launches once the running one stops working."),
+      note(`Launch by hand isn't limited, and Auto launches on one subscription are at least ${duration(timing().settleMs)} apart (see Timing).`),
+
+      this.section(t, "Reserve"),
+      reserveRow("5h", "5-hour window"),
+      reserveRow("weekly", "Weekly window"),
+      note("Allowance the queue never spends, so your own work keeps priority. At or below it the light is red: nothing launches, and running jobs are braked. Lower is more aggressive."),
+
+      this.section(t, "Timing"),
+      ...Object.entries(TIMING).flatMap(([key, { label, text, def, choices }]) => [
+        div().pt(10).text_size(12).text_color(t.muted).child(label),
+        h_flex().pt(4).gap(6).items_center().flex_wrap().children(choices.map((ms) =>
+          chip(t, `timing-${key}-${ms}`, shortDuration(ms), timing()[key] === ms, set(() => setTiming(key, ms)),
+            ms === def ? "The default" : null))),
+        div().pt(4).text_size(11.5).text_color(t.dim).child(text),
+      ]),
+      note("Changes apply from the next check."),
+
+      this.section(t, "GitHub"),
+      ...this.githubSection(t),
+
+      this.section(t, "Files"),
+      h_flex().gap(6).items_center()
+        .child(chip(t, "open-folder", "Open data folder", false, set(() => exec("open", [paths().base])), paths().base)),
+      note("Job files (jobs/), state.json, history, and catalog.json, where you can change the agents and models (see the README)."),
+    ];
+    return v_flex().id("settings-dialog").size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground).text_size(13)
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().min_w(0).text_size(15).font_semibold().child("Usage Queue settings"))
+        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(v_flex().id("settings-body").flex_1().min_h(0).pr(8).overflow_y_scrollbar()
+        .child(v_flex().flex_none().w_full().children(body)))
+      .child(h_flex().pt(12).child(div().flex_1()).child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
+  }
+
   // ---------- Job dialog ----------
 
   initJob(cx) {
@@ -1367,7 +1543,7 @@ export default class UsageQueue extends View {
       changed();
     }
     const launchNow = action === "launch" || (action === "auto" && !dispatching &&
-      dueToLaunch(data.jobs, data.state, data.catalog, data.pools, data.judged).includes(job));
+      dueNow().includes(job));
     if (!launchNow || requestLaunch(job, cx, action === "auto")) closeOverlay(overlay);
   }
 
@@ -1592,6 +1768,7 @@ export default class UsageQueue extends View {
           : wait ? `Auto: launches by itself once ${wait.job.title} is finished and there's allowance.`
           : status.light === "red"
             ? `Auto: launches by itself when there's allowance${whenOpen(status) ? ` (next reset ${whenOpen(status)})` : ""}.`
+            : slotHolder(job) ? `Auto: ${inLineText(slotHolder(job))}`
             : "Auto: launches within a minute."));
       }
       if (launched) {
@@ -1616,7 +1793,7 @@ export default class UsageQueue extends View {
             .when(!PR_DONE.has(w.phase), (el) => el.child(chip(t, "stop-watch", "Stop watching", false,
               (_e, cx) => cx.spawn(async () => { await patchWatch(job.id, { phase: "ended" }); cx.notify(); })))));
           body.push(div().pt(4).text_size(11.5).text_color(t.dim).child(w.number
-            ? `Checked every 2 minutes. Review comments go to the agent, at most ${MAX_ROUNDS} rounds${w.mode === "merge" ? "; a 👍 merges it" : ""}.`
+            ? `Checked every ${shortDuration(timing().prPollMs)}. Review comments go to the agent, at most ${MAX_ROUNDS} rounds${w.mode === "merge" ? "; a 👍 merges it" : ""}.`
             : "Waiting for the agent to open the PR."));
           if (w.error) body.push(div().pt(4).text_size(11.5).text_color(LIGHT.yellow).child(w.error));
         }
@@ -1969,6 +2146,7 @@ export default class UsageQueue extends View {
     if (p.dialog === "add") return this.renderAdd(t);
     if (p.dialog === "job") return this.renderJob(t);
     if (p.dialog === "map") return this.renderMap(t);
+    if (p.dialog === "settings") return this.renderSettings(t);
     return this.renderSidebar(t);
   }
 }
