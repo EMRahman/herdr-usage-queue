@@ -11,7 +11,7 @@
 // doesn't cancel it.
 
 import { Background, PathBuilder, View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Scrollbar, TextareaState, Textarea } from "gpui-base";
 import {
   agents, checking, closeOverlay, exec, focused, knownAgents, notify, openOverlay, panes, pickFolder, props, run,
   setShared, settings, shared, spaces, terminals, theme, watchFolder,
@@ -969,6 +969,17 @@ function chip(t, id, text, selected, action, tooltip = null) {
     .child(text);
 }
 
+/** Text in a bordered box at most `maxH` tall that scrolls vertically when it's longer. Not
+ *  `overflow_y_scrollbar()` with `max_h`: that squeezes the text to the box's height, so it's
+ *  clipped with nothing to scroll. Here the text keeps its height (`flex_none`) inside a plain
+ *  scroll area, and a separate bar of the same id is laid over it. */
+function scrollText(t, id, text, { maxH, size, color }) {
+  return div().relative().rounded(8).border_1().border_color(t.border).bg(t.background)
+    .child(div().id(id).max_h(maxH).overflow_y_scroll()
+      .child(div().flex_none().p(10).text_size(size).text_color(color).child(text)))
+    .child(Scrollbar.vertical(id).absolute().inset_0());
+}
+
 /** A small button on a sidebar row; `on` draws it highlighted (a scheduled Auto). */
 function rowButton(t, id, text, enabled, tooltip, action, on = false) {
   return h_flex().id(id).h(22).px(7).flex_none().items_center().rounded(5).text_size(11.5).font_medium()
@@ -1519,8 +1530,7 @@ export default class UsageQueue extends View {
   }
 
   textBox(t, id, text) {
-    return div().id(id).mt(8).p(10).max_h(220).overflow_y_scrollbar().rounded(8).border_1().border_color(t.border)
-      .bg(t.background).text_size(11.5).text_color(t.muted).child(text || "(empty)");
+    return scrollText(t, id, text || "(empty)", { maxH: 220, size: 11.5, color: t.muted }).mt(8);
   }
 
   currentRoute(job) {
@@ -1641,8 +1651,7 @@ export default class UsageQueue extends View {
     const edit = this.promptEdit;
     if (!edit) {
       return [
-        div().id("prompt").mt(10).p(10).max_h(150).overflow_y_scrollbar().rounded(8).border_1().border_color(t.border)
-          .bg(t.background).text_size(12).text_color(t.foreground).child(job.prompt),
+        scrollText(t, "prompt", job.prompt, { maxH: 150, size: 12, color: t.foreground }).mt(10),
         ...(launched || started(job) ? [] : [h_flex().pt(6).child(chip(t, "edit-prompt", "Edit prompt", false, (_e, cx) => {
           const state = TextareaState.new({ value: job.prompt, rows: 7 });
           state.on("change", (_e, cx) => cx.notify());
