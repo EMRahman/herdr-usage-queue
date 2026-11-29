@@ -10,7 +10,7 @@
 // copy redraws. Slow work (estimates, launches) runs in the sidebar copy, so closing a dialog
 // doesn't cancel it.
 
-import { Background, PathBuilder, View, div, svg } from "gpui-kit";
+import { Background, PathBuilder, View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, TextareaState, Textarea } from "gpui-base";
 import {
   agents, checking, closeOverlay, exec, focused, knownAgents, notify, openOverlay, panes, pickFolder, props, run,
@@ -61,6 +61,17 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 // Fixed light colors, as Usage Monitor's: their meaning shouldn't depend on the theme.
 const LIGHT = { green: "#2fbf71", yellow: "#d4a72c", red: "#e5534b" };
 const LIGHT_WORD = { green: "Ready", yellow: "Open", red: "Not yet" };
+
+// Each coding agent's logo, from Herdr's own program icons (its icons/ folder), as Usage Monitor
+// shows them. An agent without one (a catalog addition) shows its name instead.
+const AGENT_LOGOS = { claude: "icons/claude.svg", codex: "icons/codex.svg", agy: "icons/antigravity.svg" };
+
+function agentLogo(t, agent) {
+  const path = AGENT_LOGOS[agent.id];
+  if (!path) return div().text_size(11.5).text_color(t.muted).child(agent.name);
+  return image(path).w(13).h(13).flex_none();
+}
+
 const SIZE_LABEL = { s: "Small", m: "Medium", l: "Large" };
 
 // --- Shared data ---
@@ -1168,23 +1179,29 @@ export default class UsageQueue extends View {
     openOverlay({ mod: ID, kind: "dialog", width: 560, height: 0.85, props: { dialog: "add" } });
   }
 
-  lightsRow(t) {
+  /** One light per coding agent, each its logo beside a dot, with the pause switch (when there
+   *  is one) at the right of the same line. */
+  lightsRow(t, pause) {
     const list = lights();
     if (!list.length) {
-      return div().px(16).pb(6).text_size(11.5).text_color(t.dim).truncate()
-        .child(data.readError || (data.readAt ? "No coding agent readings" : "Reading allowance…"))
-        .when(Boolean(data.readError), (el) => el.id("read-error").tooltip(data.readError));
+      return h_flex().px(16).pb(6).gap(8).flex_none().items_center()
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).truncate()
+          .child(data.readError || (data.readAt ? "No coding agent readings" : "Reading allowance…"))
+          .when(Boolean(data.readError), (el) => el.id("read-error").tooltip(data.readError)))
+        .when(Boolean(pause), (el) => el.child(pause));
     }
-    return h_flex().id("lights").px(16).pb(6).gap(12).flex_none().items_center().flex_wrap().children(list.map((l) => {
-      const tip = [
-        `${l.agent.name}: ${LIGHT_WORD[l.judgement.light]}`,
-        ...l.pools.map((p) => `${p.name}: ${data.judged[p.id]?.reason ?? ""}`),
-        data.readError ? `\n${data.readError}` : "",
-      ].filter(Boolean).join("\n");
-      return h_flex().id(`light-${l.agent.id}`).gap(5).items_center().tooltip(tip)
-        .child(dot(l.judgement.light))
-        .child(div().text_size(11.5).text_color(t.muted).child(l.agent.name));
-    }));
+    return h_flex().id("lights").px(16).pb(6).gap(8).flex_none().items_center()
+      .child(h_flex().flex_1().min_w(0).gap(12).items_center().flex_wrap().children(list.map((l) => {
+        const tip = [
+          `${l.agent.name}: ${LIGHT_WORD[l.judgement.light]}`,
+          ...l.pools.map((p) => `${p.name}: ${data.judged[p.id]?.reason ?? ""}`),
+          data.readError ? `\n${data.readError}` : "",
+        ].filter(Boolean).join("\n");
+        return h_flex().id(`light-${l.agent.id}`).gap(5).items_center().tooltip(tip)
+          .child(dot(l.judgement.light))
+          .child(agentLogo(t, l.agent));
+      })))
+      .when(Boolean(pause), (el) => el.child(pause));
   }
 
   jobRow(t, job, kind, wait = null, slots = undefined) {
@@ -1300,12 +1317,9 @@ export default class UsageQueue extends View {
       .tooltip(data.state.paused ? "Auto launches and resumes are paused. Click to continue." : "Pause Auto launches and resumes")
       .on_click((_e, cx) => cx.spawn(async () => setPaused(!data.state.paused)))
       .child(data.state.paused ? "Paused · resume" : "Pause auto");
-    // With jobs waiting, the pause switch shares their heading's line instead of taking its own.
-    const pauseInWaiting = showPause && waitingRows.length > 0;
     if (waitingRows.length) {
-      rows.push(h_flex().id("waiting-head").px(8).pt(8).pb(2).gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.dim).child("Waiting for another job"))
-        .when(pauseInWaiting, (el) => el.child(pause())));
+      rows.push(div().id("waiting-head").px(8).pt(8).pb(2).truncate().text_size(11).font_medium().text_color(t.dim)
+        .child("Waiting for another job"));
       rows.push(...waitingRows);
       if (waitingRows.length > 1) {
         rows.push(div().id("waiting-order").px(8).pb(2).flex_none().text_size(10.5).text_color(t.dim)
@@ -1326,8 +1340,7 @@ export default class UsageQueue extends View {
     return v_flex().id("root")
       .size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
       .child(header)
-      .when(showPause && !pauseInWaiting, (el) => el.child(h_flex().px(16).pb(4).justify_end().child(pause())))
-      .child(this.lightsRow(t))
+      .child(this.lightsRow(t, showPause ? pause() : null))
       .child(v_flex().id("rows").flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().children(rows));
   }
 

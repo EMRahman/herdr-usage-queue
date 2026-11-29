@@ -17,14 +17,13 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   a **Dependency map** button (shown once there's a job), a **Settings** button and an **Add a
   job** button. Each is a 24px square, radius 6, with a 14px icon: the mod's own `map.svg`,
   `settings.svg` and `plus.svg`.
-  When any job is on Auto, a "Pause auto" switch sits at the right of the "Waiting for another
-  job" heading, or below the header at the right when no job is waiting.
-  While paused it reads "Paused · resume" in yellow.
 - **Lights**, 16px side padding, 12px apart: one per coding agent that has a reading (Claude,
-  Codex, Antigravity): an 8px dot and its name at 11.5px in `muted`. Hover: the agent's verdict
+  Codex, Antigravity): an 8px dot and the agent's 13px logo from Herdr's `icons/` folder (an
+  agent without one shows its name at 11.5px in `muted`). Hover: the agent's name, its verdict
   and each of its pools' reasons. Fixed colours, as Usage Monitor's: green `#2fbf71`, yellow
   `#d4a72c`, red `#e5534b`. With no readings, one line instead: "Reading allowance…" or the
-  error.
+  error. When any job is on Auto, a "Pause auto" switch sits at the right of the same line;
+  while paused it reads "Paused · resume" in yellow.
 - **Rows**, 8px side padding, scrolling: 28px tall, radius 7, 8px gaps, `hover` behind them. A
   7px dot (the job's route's light, else the best of its agents'), the job's title at 12.5px in
   `foreground` (cut with `…`), and on the right:
