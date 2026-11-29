@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_CATALOG, estimateArgv, launchArgv, mergeCatalog, poolFor, startArgs } from "../herdr-app/mods/usage-queue/catalog.js";
 import { estimatePrompt, parseEstimate } from "../herdr-app/mods/usage-queue/estimate.js";
 import {
-  agentLights, allocationFor, classify, dueToLaunch, estimatorChoices, holdsSlot, jobText, newestFirst, pinnedRoute, proposeRoute, readJob,
+  agentAllocation, agentLights, allocationFor, classify, dueToLaunch, estimatorChoices, holdsSlot, jobText, newestFirst, pinnedRoute, proposeRoute, readJob,
   routeStatus, STARTING_MS, takenSlots,
 } from "../herdr-app/mods/usage-queue/queue.js";
 
@@ -106,6 +106,31 @@ describe("jobs", () => {
   test("a pinned model and effort make a route", () => {
     const { job } = readJob("x", JSON.stringify({ prompt: "p", repo: "/r", agents: ["claude"], model: { claude: "sonnet" }, effort: { claude: "low" } }));
     expect(pinnedRoute(catalog, job)).toMatchObject({ agent: "claude", model: "sonnet", effort: "low" });
+  });
+
+  describe("agentAllocation", () => {
+    const file = (extra = {}) => ({ prompt: "p", repo: "/r", agents: ["claude"], model: { claude: "sonnet" }, effort: { claude: "medium" },
+      launch: "auto", pr: "review", after: "first", allocate: true, ...extra });
+    const job = (extra) => ({ ...readJob("x", JSON.stringify(file(extra))).job, hash: "h1" });
+    const on = { agentAllocate: true, jobs: {} };
+
+    test("with the setting on, saves the file's route, Auto, PR mode and wait", () => {
+      expect(agentAllocation(job(), on, catalog, 7)).toEqual({
+        at: 7, hash: "h1", route: expect.objectContaining({ agent: "claude", model: "sonnet", effort: "medium" }),
+        auto: true, pr: "review", after: "first", by: "agent",
+      });
+      expect(agentAllocation(job({ launch: "approve" }), on, catalog).auto).toBe(false);
+    });
+
+    test("nothing with the setting off, without allocate, when already allocated, or without a pinned route", () => {
+      expect(agentAllocation(job(), { jobs: {} }, catalog)).toBe(null);
+      expect(agentAllocation(job(), { ...on, agentAllocate: false }, catalog)).toBe(null);
+      expect(agentAllocation(job({ allocate: undefined }), on, catalog)).toBe(null);
+      expect(agentAllocation(job({ allocate: "yes" }), on, catalog)).toBe(null);
+      expect(agentAllocation(job(), { ...on, jobs: { x: { approval: { hash: "old" } } } }, catalog)).toBe(null);
+      expect(agentAllocation(job({ effort: {} }), on, catalog)).toBe(null);
+      expect(agentAllocation(job({ model: { claude: "nope" } }), on, catalog)).toBe(null);
+    });
   });
 
   test("all unlaunched jobs share one priority-sorted queue, including jobs with stale allocations", () => {

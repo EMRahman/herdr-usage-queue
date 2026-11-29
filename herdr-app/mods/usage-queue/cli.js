@@ -15,13 +15,13 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { agentOf, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
-import { allocationFor, blockedBy, isFinished, jobId, readJob, waitFor } from "./queue.js";
+import { allocationFor, blockedBy, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
 
 // --- Pure: checking a job file, and saying where a job is ---
 
 /** The fields the mod reads. */
 export const KNOWN_FIELDS = new Set(["about", "title", "prompt", "where", "repo", "agents", "model", "effort",
-  "priority", "launch", "pr", "base", "permissions", "after"]);
+  "priority", "launch", "pr", "base", "permissions", "after", "allocate"]);
 /** In DESIGN.md but not built: the mod ignores them. */
 export const NOT_YET = new Set(["repeat", "deadline", "maxMinutes"]);
 const PR_MODES = ["off", "review", "merge"];
@@ -67,6 +67,8 @@ export function checkJob(id, text, { jobs = [], state = { jobs: {} }, catalog = 
   }
   if (raw.priority !== undefined && !Number.isInteger(raw.priority)) warnings.push(`"priority" must be a whole number; using 3.`);
   if (raw.launch !== undefined && raw.launch !== "auto" && raw.launch !== "approve") warnings.push(`"launch" is "approve" or "auto"; using "approve".`);
+  if (raw.allocate !== undefined && typeof raw.allocate !== "boolean") warnings.push(`"allocate" is true or false; using false.`);
+  if (job.allocate && !pinnedRoute(catalog, job)) errors.push("--allocate needs --model and --effort for one of its agents.");
   if (raw.pr !== undefined && !PR_MODES.includes(raw.pr)) warnings.push(`"pr" is ${PR_MODES.join(", ")}; using "off".`);
 
   if (job.after) {
@@ -204,6 +206,8 @@ const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance
             --base remote|local|<branch>   what it starts from (default remote)
             --after <id>          wait for that job to finish first
             --auto                turn on Auto when you save the allocation
+            --allocate            save the allocation too (needs --model and --effort), if
+                                  the "Let agents allocate jobs" setting is on
             --id <id>             file name (default: from the title, plus the time)
             --dry-run             check and print the file without writing it
   list      Every job and where it is.
@@ -244,6 +248,7 @@ export function jobFromOptions(v, prompt, repo) {
   if (v.permissions && v.permissions !== "default") raw.permissions = v.permissions;
   if (v.base && v.base !== "remote") raw.base = v.base;
   if (v.after) raw.after = v.after;
+  if (v.allocate) raw.allocate = true;
   return JSON.parse(JSON.stringify(raw));
 }
 
@@ -269,14 +274,27 @@ function add(v, base, out) {
     renameSync(tmp, file);
   }
   const written = !errors.length && !v["dry-run"];
-  if (v.json) out(JSON.stringify({ id, file, written, errors, warnings, job: raw }, null, 2));
+  const allocated = written && raw.allocate === true && Boolean(state.agentAllocate);
+  if (v.json) out(JSON.stringify({ id, file, written, allocated, errors, warnings, job: raw }, null, 2));
   else {
     for (const w of warnings) out(`warning: ${w}`);
     for (const e of errors) out(`error: ${e}`);
     if (v["dry-run"]) out(text.trimEnd());
-    if (written) out(`Queued ${id}\n  ${tilde(file)}\n  It shows in Usage Queue as "Needs allocation"${raw.after ? `, after ${raw.after}` : ""}. Size and launch it there${raw.launch === "auto" ? " (Auto turns on when you save the allocation)" : ""}.`);
+    if (written) out(`Queued ${id}\n  ${tilde(file)}\n  ${addedText(raw, state)}`);
   }
   return errors.length ? 1 : 0;
+}
+
+/** What happens next to a job just added, in the queue's words. */
+export function addedText(raw, state) {
+  const after = raw.after ? `, after ${raw.after}` : "";
+  if (raw.allocate && state.agentAllocate) {
+    return raw.launch === "auto"
+      ? `Usage Queue allocates it as its file says ("Let agents allocate jobs" is on), so it shows as Auto${after} and launches when there's allowance. It can still be changed or cancelled there.`
+      : `Usage Queue allocates it as its file says ("Let agents allocate jobs" is on), so it shows as Saved${after}: launch it there.`;
+  }
+  const off = raw.allocate ? ` --allocate was ignored: "Let agents allocate jobs" is off in Usage Queue's Settings.` : "";
+  return `It shows in Usage Queue as "Needs allocation"${after}. Size and launch it there${raw.launch === "auto" ? " (Auto turns on when you save the allocation)" : ""}.${off}`;
 }
 
 function list(v, base, out) {
@@ -356,7 +374,7 @@ export function run(argv, { base = join(appHome(), "usage-queue"), out = console
         prompt: { type: "string" }, "prompt-file": { type: "string" }, title: { type: "string" }, repo: { type: "string" },
         agents: { type: "string" }, model: { type: "string", multiple: true }, effort: { type: "string", multiple: true },
         priority: { type: "string" }, permissions: { type: "string" }, pr: { type: "string" }, base: { type: "string" },
-        after: { type: "string" }, auto: { type: "boolean" }, id: { type: "string" }, "dry-run": { type: "boolean" },
+        after: { type: "string" }, auto: { type: "boolean" }, allocate: { type: "boolean" }, id: { type: "string" }, "dry-run": { type: "boolean" },
         json: { type: "boolean" }, help: { type: "boolean", short: "h" },
       },
     });
