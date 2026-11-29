@@ -6,7 +6,7 @@ Auto launch, done detection, PR reviews and cleanup, the [allowance brake](#5-br
 
 **Usage Queue** is a Herdr app mod that holds a queue of agent jobs. When one of your
 subscriptions has allowance that would otherwise reset unused, it proposes a job for it, with a
-recommended model and thinking effort. You choose the allocation and click Launch, or enable
+recommended model and thinking effort. You choose the allocation and click Launch now, or enable
 Auto to launch when allowance frees up. It is a
 companion to
 [Usage Monitor](https://github.com/EMRahman/herdr-usage-monitor): the monitor shows the
@@ -80,7 +80,7 @@ Each job goes through these steps:
 2. **Set the allocation.** Open a **Needs allocation** row to choose Small, Medium or Large
    and set the agent, model and effort. **Estimate with a model** offers a recommendation
    on request ([Estimating](#estimating-model-and-effort)).
-3. **Launch.** **Launch** or **Auto** saves the chosen allocation and starts or schedules the
+3. **Launch.** **Auto** (the dialog's primary button) or **Launch now** saves the chosen allocation and starts or schedules the
    job. **Save allocation** keeps the choices for later. Each queue row shows whether its
    allowance permits a launch:
    - **Ready** (green): its pool is worth running; this allowance would otherwise reset unused.
@@ -192,7 +192,7 @@ more, and comes after v1.
 - (Not yet built.) A job close to its `deadline` with no pool worth running may be proposed on any
   **open** pool, with the reason recorded as `deadline`. It still never goes below the reserve.
 - The rule's output is a proposal and a readiness status (Ready, Open, Not yet). It launches
-  only once approved, and then only when you click Launch or, with auto-launch, when it is
+  only once approved, and then only when you click Launch now or, with auto-launch, when it is
   Ready.
 
 ### 4. Limits
@@ -202,7 +202,7 @@ more, and comes after v1.
   choice: one subscription's models share a pool, so they spend it together. A launched job
   holds its slot while its agent is starting, working, waiting on a prompt, or braked; not once
   you've taken it over or marked it finished, or its PR is merged. Resumes don't need a slot:
-  the braked job still holds its own. Launch by hand isn't limited.
+  the braked job still holds its own. **Launch now** isn't limited: it starts the job even while another job holds the slot.
 - **Settle time**: after a dispatch, the pool is held for `settle` (default 10 min), because
   readings lag behind use. The hold ends early once that job has finished (PR merged, marked
   finished, or its agent worked and stopped) and the pool has a reading taken after that.
@@ -225,7 +225,7 @@ the worktree stays as it is. When the pool has allowance again, the queue tells 
 to carry on. The brake reacts to the latest reading, so provider reporting delays can let usage
 cross the reserve before the queue sees it.
 
-**What it watches.** Every job the queue launched, by Launch or Auto, that is still running:
+**What it watches.** Every job the queue launched, by Launch now or Auto, that is still running:
 `state.jobs[id].launched` has the pool, the terminal and the folder. An agent that isn't
 `working` (idle, done, or blocked on a prompt) isn't spending, so it isn't touched.
 
@@ -381,7 +381,7 @@ allocation live in state.
 ### Permission profiles
 
 The Add job form saves the profile as `permissions` in the job file. It applies to both
-Launch and Auto and stays with replacements started for a brake or review round.
+Launch now and Auto and stays with replacements started for a brake or review round.
 
 | Profile | Claude Code | Codex | Antigravity |
 |---|---|---|---|

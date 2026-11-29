@@ -30,8 +30,9 @@ See [DESIGN.md](DESIGN.md) for the design and what's still to come.
    agent, model and effort. **Estimate with a model** can suggest those settings using
    subscription allowance. **Save allocation** keeps your choices for later. Size records the
    expected work and the allowance light determines when a job can start.
-3. **Launch** from the dialog or the queue. Choose **Auto** to launch as soon as there's allowance (with
-   allowance now, Auto is the same as Launch). The queue fetches the repo and makes a new worktree
+3. **Launch** from the dialog or the queue. **Auto** (the default) launches as soon as there's
+   allowance and a free slot (with both now, Auto is the same as **Launch now**). **Launch now**
+   starts the job straight away, even if another job is using the same agent. The queue fetches the repo and makes a new worktree
    on a `queue/<job>-<time>` branch from the remote's latest default branch (`origin/main`), then
    starts the agent there in a background space with the prompt as its first message.
 
@@ -39,7 +40,7 @@ See [DESIGN.md](DESIGN.md) for the design and what's still to come.
    **One per agent** (the default) runs one Claude, one Codex and one Antigravity job at a
    time; **One per model** also lets an agent's models run side by side (a Sonnet and an Opus
    job, say). That's more aggressive: Claude's models (and Codex's) all draw on one allowance. The
-   next Auto job takes the slot once the running one stops working. Launch by hand isn't
+   next Auto job takes the slot once the running one stops working. **Launch now** isn't
    limited, and Auto launches on one subscription are still spaced 10 minutes apart (a Timing setting).
 
    If allowance reaches its reserve or the reading goes stale, the queue interrupts a working
@@ -63,7 +64,7 @@ See [DESIGN.md](DESIGN.md) for the design and what's still to come.
 
 5. **Wait for another job** (optional, under "Wait for" when you add the job or open its dialog).
    The job won't
-   launch, by Launch or Auto, until that job is finished: its PR merged, or, without a PR, its
+   launch, by Launch now or Auto, until that job is finished: its PR merged, or, without a PR, its
    agent done. Launches fetch the remote's latest first, so the work goes on top of what was
    just merged. With Auto on, it launches by itself once both the job it waits for is finished
    and there's allowance. The sidebar groups blocked jobs under **Waiting for another job**,
