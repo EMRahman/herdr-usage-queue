@@ -74,6 +74,8 @@ describe("statusOf", () => {
     expect(statusOf(a, jobs, launched({ pr: { mode: "review", phase: "needs-you", number: 4 } })).phase).toBe("needs-you");
     expect(statusOf(a, jobs, launched({ pr: { mode: "merge", phase: "merged", number: 4 } })).text).toBe("Merged #4");
     expect(statusOf(a, jobs, launched({ finishedAt: 2 })).phase).toBe("done");
+    expect(statusOf(a, jobs, launched({ pr: { mode: "merge", phase: "working", number: null, goneNoted: true } })).phase)
+      .toBe("needs-you");
   });
 
   test("an edited job is back in the queue", () => {

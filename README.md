@@ -212,6 +212,9 @@ Defaults are in `herdr-app/mods/usage-queue/catalog.js`. To change them, write
 
 Only `big` models run estimates. Antigravity models find their allowance group by their label.
 For a custom agent, set its `permissions` field to argv arrays for the profiles it supports.
+Herdr hands an agent its first message as a plain argument; for one that doesn't take that, set
+`prompt` to the argv that carries it, with `{prompt}` where it goes (Antigravity's is
+`["--prompt-interactive={prompt}"]`).
 
 ## Files
 

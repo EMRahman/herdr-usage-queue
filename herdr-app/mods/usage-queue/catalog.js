@@ -54,6 +54,8 @@ export const DEFAULT_CATALOG = {
       ],
       flags: { model: ["--model", "{model}-{effort}"], effort: [] },
       permissions: { plan: ["--mode", "plan"], edit: ["--mode", "accept-edits"] },
+      // agy rejects a prompt given as a plain argument, so its first message goes in a flag.
+      prompt: ["--prompt-interactive={prompt}"],
       // agy takes the prompt as the flag's own value, attached with "=".
       estimate: ["agy", "--model", "{model}-{effort}", "--mode", "plan", "--output-format", "json", "--print={prompt}"],
     },
@@ -111,6 +113,15 @@ export function launchArgv(agent, model, effort, permissions = "default") {
     ...(effort ? fill(agent.flags?.effort ?? [], vars) : []),
     ...(permissions === "default" ? [] : agent.permissions[permissions]),
   ];
+}
+
+/**
+ * What `space.new` gets to start an agent with its first message. Herdr adds `task` to the argv
+ * as a plain argument; an agent with a `prompt` field takes it in that flag instead.
+ */
+export function startArgs(agent, argv, task) {
+  if (!task || !agent?.prompt) return { argv, task };
+  return { argv: [...argv, ...fill(agent.prompt, { prompt: task })] };
 }
 
 /** The argv for a one-shot, read-only estimate run. */

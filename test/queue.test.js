@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_CATALOG, estimateArgv, launchArgv, mergeCatalog, poolFor } from "../herdr-app/mods/usage-queue/catalog.js";
+import { DEFAULT_CATALOG, estimateArgv, launchArgv, mergeCatalog, poolFor, startArgs } from "../herdr-app/mods/usage-queue/catalog.js";
 import { estimatePrompt, parseEstimate } from "../herdr-app/mods/usage-queue/estimate.js";
 import {
   agentLights, allocationFor, classify, dueToLaunch, estimatorChoices, holdsSlot, jobText, newestFirst, pinnedRoute, proposeRoute, readJob,
@@ -31,6 +31,18 @@ describe("catalog", () => {
     expect(launchArgv(agent("agy"), "gemini-4-neon", "high")).toEqual(["agy", "--model", "gemini-4-neon-high"]);
     expect(estimateArgv(agent("claude"), "opus", "high", "P").at(-1)).toBe("P");
     expect(estimateArgv(agent("agy"), "gemini-4-neon", "high", 'say {"x":1}').at(-1)).toBe('--print=say {"x":1}');
+  });
+
+  test("the first message goes where each agent reads it", () => {
+    const claude = launchArgv(agent("claude"), "sonnet", "medium");
+    expect(startArgs(agent("claude"), claude, "Do it")).toEqual({ argv: claude, task: "Do it" });
+    // agy refuses a plain prompt argument, which is how Herdr passes `task`.
+    const agy = launchArgv(agent("agy"), "gemini-3.8-flash", "medium");
+    expect(startArgs(agent("agy"), agy, "Do it\n--- then stop")).toEqual({
+      argv: ["agy", "--model", "gemini-3.8-flash-medium", "--prompt-interactive=Do it\n--- then stop"],
+    });
+    expect(agy).toEqual(["agy", "--model", "gemini-3.8-flash-medium"]);
+    expect(startArgs(agent("agy"), agy, undefined)).toEqual({ argv: agy, task: undefined });
   });
 
   test("permission profiles map to each agent's own flags", () => {

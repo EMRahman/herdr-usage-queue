@@ -112,6 +112,7 @@ export function statusOf(job, jobs, state) {
       return { phase: "needs-you", text: w.phase === "closed" ? `PR #${w.number} closed` : w.phase === "ended" ? "Stopped watching its PR" : `PR #${w.number} needs you` };
     }
     if (w?.number) return { phase: "pr", text: w.phase === "approved" ? `PR #${w.number} approved: merge it` : `PR #${w.number}${w.rounds ? ` · review round ${w.rounds}` : ""}` };
+    if (w?.goneNoted) return { phase: "needs-you", text: "Its agent isn't running and it has no PR: look in its space" };
     return { phase: "working", text: "Working" };
   }
   const wait = blockedBy(job, jobs, state);

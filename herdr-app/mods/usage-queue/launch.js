@@ -2,7 +2,7 @@
 // worktree with the agent in a background space).
 
 import { appHome, exec, readTextFile, run } from "herdr";
-import { estimateArgv, launchArgv } from "./catalog.js";
+import { estimateArgv, launchArgv, startArgs } from "./catalog.js";
 import { resolveBase } from "./base.js";
 import { prInstructions } from "./review.js";
 import { answerText, estimatePrompt, parseEstimate } from "./estimate.js";
@@ -107,7 +107,7 @@ export async function launchJob({ job, agent, model, effort, pr = "off" }) {
   const add = await git(top.out, ["worktree", "add", "-b", branch, folder, base.commit], 600_000);
   if (!add.ok) throw new Error(add.err || "git worktree add failed.");
   const launched = { branch, folder, argv, base };
-  run("space.new", { folder, argv, task: jobTask(job, launched, pr), focus: false });
+  run("space.new", { folder, ...startArgs(agent, argv, jobTask(job, launched, pr)), focus: false });
   return launched;
 }
 

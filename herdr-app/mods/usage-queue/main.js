@@ -16,7 +16,7 @@ import {
   agents, checking, closeOverlay, exec, focused, knownAgents, notify, openOverlay, panes, pickFolder, props, run,
   setShared, settings, shared, spaces, terminals, theme, watchFolder,
 } from "herdr";
-import { agentOf, estimatorEffort, launchArgv, mergeCatalog, modelOf, PERMISSION_PROFILES } from "./catalog.js";
+import { agentOf, estimatorEffort, launchArgv, mergeCatalog, modelOf, PERMISSION_PROFILES, startArgs } from "./catalog.js";
 import { cleanUpMerged, cleanupEntry } from "./cleanup.js";
 import { SIZES, SIZE_TEXT } from "./estimate.js";
 import { dependencyMap } from "./graph.js";
@@ -49,6 +49,8 @@ const PR_DONE = new Set(["merged", "closed", "needs-you", "ended"]);
 /** A PR the queue stopped working on but that's still open: checked now and then for a merge,
  *  so a job waiting on it starts when you merge it yourself. */
 const PR_LATE = new Set(["needs-you", "ended"]);
+/** How long a launched agent has to show up before its absence is worth a notice. */
+const AGENT_START_MS = 60_000;
 const PR_MODE_TEXT = { off: "No PR", review: "Open a PR", merge: "PR + merge on 👍" };
 const BUSY_MS = 50_000;
 /** How long after typing in the prompt stops the title is suggested again. */
@@ -285,8 +287,11 @@ function jobAgent(launched) {
   const local = new Map(spaces().filter((sp) => !sp.machine).map((sp) => [sp.id, sp.folder]));
   const all = panes();
   const paneById = new Map(all.map((p) => [p.pane, p]));
-  const candidates = agents().filter((a) => local.has(a.space) &&
-    (local.get(a.space) === launched.folder || inFolder(paneById.get(a.pane)?.cwd)));
+  // While the job's own space is open, its agent is there: another space's agent that is only
+  // visiting the folder (say, someone looking into the job) isn't the job's.
+  const own = new Set([...local].filter(([, folder]) => folder === launched.folder).map(([id]) => id));
+  const candidates = agents().filter((a) => own.size ? own.has(a.space)
+    : local.has(a.space) && inFolder(paneById.get(a.pane)?.cwd));
   const terminal = launched.terminal ?? launched.pr?.terminal;
   const agent = terminal ? candidates.find((a) => a.address === terminal) : candidates.length === 1 ? candidates[0] : null;
   if (agent) return { agent, status: agent.status };
@@ -351,7 +356,7 @@ async function interruptJob(job, launched, agent, step, reason) {
 function restartAgent(launched, task) {
   const route = launched.route;
   const argv = launched.argv ?? launchArgv(agentOf(data.catalog, route.agent), route.model, route.effort, launched.permissions);
-  run("space.new", { folder: launched.folder, argv, focus: false, task });
+  run("space.new", { folder: launched.folder, ...startArgs(agentOf(data.catalog, route?.agent), argv, task), focus: false });
 }
 
 async function resumeJob(job, launched, agent) {
@@ -382,7 +387,7 @@ async function resumeJob(job, launched, agent) {
     run.resumedAt = now;
     run.worked = !restart;
     if (restart) delete run.terminal;
-    if (run.pr) Object.assign(run.pr, { terminal: restart ? null : agent.address, changedAt: now, idleNoted: false, worked: false });
+    if (run.pr) Object.assign(run.pr, { terminal: restart ? null : agent.address, changedAt: now, idleNoted: false, goneNoted: false, worked: false });
   });
   await record({ type: "resumed", job: job.id, pool: launched.pool, restarted: restart });
 }
@@ -481,6 +486,7 @@ async function watchPRs() {
     const id = job.id;
     const { agent, status } = jobAgent(launched);
     if (agent && agent.address !== w.terminal) await patchWatch(id, { terminal: agent.address });
+    if (agent && w.goneNoted) await patchWatch(id, { goneNoted: false });
     if (status === "working" && !w.worked) await patchWatch(id, { worked: true });
     if (now - (polledAt.get(id) ?? 0) < timing().prPollMs - TICK_SLACK_MS) continue;
     polledAt.set(id, now);
@@ -501,6 +507,11 @@ async function watchPRs() {
         } else if (w.worked && agent && idle && !w.idleNoted && !running.brakes.has(id) && !jobState(id).launched?.braked) {
           await patchWatch(id, { idleNoted: true });
           notify({ title: `${job.title}: no PR yet`, body: "The agent stopped without opening one. It may be asking you something.", level: "warning" });
+        } else if (status === null && !w.goneNoted && now - launched.at > AGENT_START_MS && !jobState(id).launched?.braked) {
+          // Its agent exited (or never started: a bad flag ends it at once) without opening a PR.
+          await patchWatch(id, { goneNoted: true });
+          await record({ type: "agent-gone", job: id });
+          notify({ title: `${job.title}: its agent isn't running`, body: "It exited without opening a PR. Look in the job's space for why.", level: "warning" });
         }
         continue;
       }
@@ -766,7 +777,7 @@ async function trackFinish(id, launched) {
 /** A launched job's PR status, for its row: "PR #12 · round 1/3", "Merged", … */
 function prStatus(w) {
   if (!w) return "";
-  if (w.phase === "working") return "Working";
+  if (w.phase === "working") return w.goneNoted ? "No agent, no PR" : "Working";
   if (w.phase === "merged") return `Merged #${w.number}`;
   if (w.phase === "closed") return `Closed #${w.number}`;
   if (w.phase === "approved") return `👍 #${w.number} · merge it`;
