@@ -1187,10 +1187,11 @@ export default class UsageQueue extends View {
               : wait
               ? `Launch by itself once ${wait.job.title} is finished and there's allowance. ${waitText}`
               : red ? `Launch by itself when there's allowance. Now: ${j.reason}`
-                : `There's allowance now, so this launches now, like Launch (${LIGHT_WORD[j.light]}: ${j.reason}).`,
+                : `There's allowance now, so this launches now, like Launch now (${LIGHT_WORD[j.light]}: ${j.reason}).`,
             (cx) => autoLaunch(job, cx)))
-            .child(rowButton(t, `launch-${job.id}`, "Launch", !red && !wait,
-              wait ? waitText : red ? `Not yet: ${j.reason}` : `Launch now (${LIGHT_WORD[j.light]}): ${j.reason}`,
+            .child(rowButton(t, `launch-${job.id}`, "Launch now", !red && !wait,
+              wait ? waitText : red ? `Not yet: ${j.reason}`
+                : `Start now, even if another job is using the same agent (ignores Auto's one-job-per-agent limit). ${LIGHT_WORD[j.light]}: ${j.reason}`,
               (cx) => requestLaunch(job, cx)));
     } else if (kind === "queued") {
       const est = currentVersion(job, running.estimates.get(job.id));
@@ -1461,7 +1462,7 @@ export default class UsageQueue extends View {
       h_flex().gap(6).items_center()
         .child(chip(t, "auto-on", "On", !data.state.paused, set(() => setPaused(false))))
         .child(chip(t, "auto-paused", "Paused", Boolean(data.state.paused), set(() => setPaused(true)))),
-      note("Paused stops Auto launches, and resumes after a brake. Launch by hand still works."),
+      note("Paused stops Auto launches, and resumes after a brake. Launch now still works."),
 
       this.section(t, "How many Auto jobs run at once"),
       h_flex().gap(6).items_center().children(Object.entries(PARALLEL).map(([m, { label, text }]) =>
@@ -1469,7 +1470,7 @@ export default class UsageQueue extends View {
       note(mode === "model"
         ? "More aggressive: a Sonnet and an Opus job can run at once, and on one subscription they draw on the same allowance. The reserve still holds, but the brake can overshoot it further with more agents working."
         : "Careful: one job per coding agent at a time. The next Auto job for that agent launches once the running one stops working."),
-      note(`Launch by hand isn't limited, and Auto launches on one subscription are at least ${duration(timing().settleMs)} apart (see Timing).`),
+      note(`Launch now isn't limited, and Auto launches on one subscription are at least ${duration(timing().settleMs)} apart (see Timing).`),
 
       this.section(t, "Reserve"),
       reserveRow("5h", "5-hour window"),
@@ -1883,17 +1884,19 @@ export default class UsageQueue extends View {
       if (!allocation) {
         footer.child(button(t, "save-allocation", "Save allocation", "secondary", (_e, cx) => finish("save", cx), busy || !route));
       }
-      footer.child(allocation?.auto
-        ? button(t, "auto", "Cancel Auto", "secondary", (_e, cx) => cx.spawn(async () => { await setAuto(job, false); cx.notify(); }), busy)
-        : button(t, "auto", "Auto", "secondary", (_e, cx) => {
-          if (!allocation) finish("auto", cx);
-          else if (autoLaunch(job, cx)) closeOverlay(p.overlay);
-        }, busy || !route));
-      footer.child(button(t, "launch", launching ? "Launching…" : wait ? "Waiting" : status?.light === "red" ? "Not yet" : "Launch", "primary",
+      // Launch now starts the job straight away, even while another job holds its agent's Auto
+      // slot, so it's the secondary choice; Auto (which waits its turn) is primary, at the right.
+      footer.child(button(t, "launch", launching ? "Launching…" : wait ? "Waiting" : status?.light === "red" ? "Not yet" : "Launch now", "secondary",
         (_e, cx) => {
           if (!allocation) finish("launch", cx);
           else if (requestLaunch(job, cx)) closeOverlay(p.overlay);
         }, busy || !route || Boolean(wait) || status?.light === "red"));
+      footer.child(allocation?.auto
+        ? button(t, "auto", "Cancel Auto", "secondary", (_e, cx) => cx.spawn(async () => { await setAuto(job, false); cx.notify(); }), busy)
+        : button(t, "auto", "Auto", "primary", (_e, cx) => {
+          if (!allocation) finish("auto", cx);
+          else if (autoLaunch(job, cx)) closeOverlay(p.overlay);
+        }, busy || !route));
     }
     // The title and its details stay at the top, the buttons at the bottom; the rest scrolls.
     const head = body.splice(0, 2);
