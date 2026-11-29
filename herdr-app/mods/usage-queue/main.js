@@ -25,7 +25,7 @@ import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.
 import { buildEstimatePrompt, jobTask, launchJob, runEstimate } from "./launch.js";
 import { MAX_ROUNDS, reviewStep, roundMessage, sendArgs } from "./review.js";
 import {
-  agentLights, allocationFor, blockedBy, brakeSteps, canBrake, canWaitFor, classify, dueToLaunch, estimatorChoices,
+  agentAllocation, agentLights, allocationFor, blockedBy, brakeSteps, canBrake, canWaitFor, classify, dueToLaunch, estimatorChoices,
   finishedAt, holdsSlot, isFinished, jobId, newestFirst, jobText, PARALLEL, parallelOf, pinnedRoute, proposeRoute, routeOptions,
   routeStatus, settlingPools, slotOf, takenSlots, waitFor,
 } from "./queue.js";
@@ -97,9 +97,28 @@ async function reloadJobs() {
   const fresh = jobs.filter((j) => !state.jobs[j.id]?.createdAt);
   if (fresh.length) {
     const now = Date.now();
+    // Jobs an agent queued with "allocate": true, allocated only on first sight, so one you
+    // unallocate later stays that way.
+    let allocated = [];
+    // At startup the jobs load before the readings, so read catalog.json here if it matters.
+    if (state.agentAllocate && fresh.some((j) => j.allocate)) {
+      try { data.catalog = await loadCatalog(); } catch {}
+    }
     data.state = await updateState((s) => {
-      for (const j of fresh) s.jobs[j.id] = { ...(s.jobs[j.id] ?? {}), createdAt: now };
+      allocated = []; // a retried write runs this again
+      for (const j of fresh) {
+        if (s.jobs[j.id]?.createdAt) continue; // another reload saw it first
+        s.jobs[j.id] = { ...(s.jobs[j.id] ?? {}), createdAt: now };
+        const approval = agentAllocation(j, s, data.catalog, now);
+        if (approval) { s.jobs[j.id].approval = approval; allocated.push([j, approval]); }
+      }
     });
+    for (const [j, { route, auto, pr, after }] of allocated) {
+      await record({ type: "approved", job: j.id, route, auto, pr, after, by: "agent" });
+      const agent = agentOf(data.catalog, route.agent);
+      notify({ title: `Allocated by an agent: ${j.title}`, level: "info",
+        body: `${agent?.name ?? route.agent} · ${route.model} · ${route.effort}${auto ? " · Auto: launches when there's allowance" : " · Saved: launch it from the queue"}.` });
+    }
   } else {
     data.state = state;
   }
@@ -850,6 +869,12 @@ async function setParallel(mode) {
   changed();
 }
 
+async function setAgentAllocate(on) {
+  data.state = await updateState((s) => { s.agentAllocate = on; });
+  await record({ type: "agent-allocate", on });
+  changed();
+}
+
 async function setReserve(kind, pct) {
   data.state = await updateState((s) => { s.reserve = { ...(s.reserve ?? {}), [kind]: pct }; });
   data.judged = judgeAll(data.pools, Date.now(), reserveOf(data.state));
@@ -1471,6 +1496,13 @@ export default class UsageQueue extends View {
         ? "More aggressive: a Sonnet and an Opus job can run at once, and on one subscription they draw on the same allowance. The reserve still holds, but the brake can overshoot it further with more agents working."
         : "Careful: one job per coding agent at a time. The next Auto job for that agent launches once the running one stops working."),
       note(`Launch now isn't limited, and Auto launches on one subscription are at least ${duration(timing().settleMs)} apart (see Timing).`),
+
+      this.section(t, "Let agents allocate jobs"),
+      h_flex().gap(6).items_center()
+        .child(chip(t, "agent-allocate-on", "On", Boolean(data.state.agentAllocate), set(() => setAgentAllocate(true))))
+        .child(chip(t, "agent-allocate-off", "Off", !data.state.agentAllocate, set(() => setAgentAllocate(false)))),
+      note("On: a job an agent adds with --allocate is allocated as its file says (agent, model, effort, Auto, PR mode). You can still change or cancel it before it launches."),
+      note("Off: it shows as Needs allocation, with its model and effort prefilled."),
 
       this.section(t, "Reserve"),
       reserveRow("5h", "5-hour window"),

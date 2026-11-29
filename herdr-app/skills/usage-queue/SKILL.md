@@ -12,7 +12,10 @@ open and shepherd a PR.
 
 **You queue; the user allocates and launches.** A job you add appears in the queue as
 "Needs allocation" and does nothing until the user acts on it in Herdr. Say so when you report
-back.
+back. The one exception: if the user explicitly asks you to allocate the job too, add it with
+`--allocate` (and `--model` and `--effort`). If they've turned on "Let agents allocate jobs" in
+Usage Queue's Settings, the queue saves that allocation itself; otherwise it still needs
+allocating. `add` says which.
 
 ## As a command
 
@@ -56,6 +59,9 @@ Add `--json` to any command for machine-readable output. Exit code 1 means error
 - `--pr off|review|merge`: `review` has the agent open a PR and address review comments;
   `merge` also merges it on a 👍.
 - `--permissions default|plan|edit`, `--base remote|local|<branch>`, `--auto`.
+- `--allocate`: have the queue save the allocation (agent, model, effort, Auto, PR mode) without
+  a click. Needs `--model` and `--effort` for one of the agents, and works only when the user
+  turned on "Let agents allocate jobs" in Usage Queue's Settings; `add` says whether it's on.
 - `--after <id>`: wait until that job is finished (PR merged, or its agent done).
 - `--dry-run`: check and print the file without writing it.
 
@@ -70,11 +76,15 @@ Add `--json` to any command for machine-readable output. Exit code 1 means error
 3. **Chains:** for work that must happen in order, add the first job, take the id it prints, and
    pass it as `--after` to the next. Each job then starts from the remote's latest once the
    previous one's PR is merged, so use `--pr review` (or `merge`) on all but possibly the last.
-4. **Don't decide for the user** on `--auto`, `--pr merge`, `--permissions edit` or a model and
-   effort unless they asked. These spend allowance or merge code without a click.
+4. **Don't decide for the user** on `--auto`, `--allocate`, `--pr merge`, `--permissions edit`
+   or a model and effort unless they asked. These spend allowance or merge code without a click.
+   Use `--allocate` only when the user explicitly asked for the job to be allocated (not just
+   queued), and always with `--model` and `--effort`.
 5. **Run with `--dry-run` first** when the job is non-trivial, then add it for real.
 6. **Report back** with the id(s), the title(s), any `--after` chain, and that the jobs need
-   allocating in Usage Queue (the sidebar block in Herdr) before they run.
+   allocating in Usage Queue (the sidebar block in Herdr) before they run. With `--allocate`,
+   say whether it was allocated (Auto or Saved) or needs "Let agents allocate jobs" turned on in
+   Settings (`add`'s output, or `allocated` in its `--json`, tells you).
 
 ## Checking on jobs
 

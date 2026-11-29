@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkJob, jobFromOptions, run, statusOf } from "../herdr-app/mods/usage-queue/cli.js";
+import { addedText, checkJob, jobFromOptions, run, statusOf } from "../herdr-app/mods/usage-queue/cli.js";
 import { readJob } from "../herdr-app/mods/usage-queue/queue.js";
 
 const job = (id, extra = {}) => readJob(id, JSON.stringify({ prompt: "Do it", repo: "~/r", ...extra })).job;
@@ -153,6 +153,34 @@ describe("the commands, end to end", () => {
     expect(bad.errors[0]).toContain("no job named missing");
     expect(bad.warnings[0]).toContain(`"deadline" isn't built yet`);
     expect(cli("validate", "docs").code).toBe(0);
+  });
+
+  test("--allocate writes the field, and needs a pinned model and effort", () => {
+    const bad = cli("add", "--prompt", "x", "--repo", repo, "--allocate", "--model", "claude=sonnet", "--dry-run");
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain("--allocate needs --model and --effort");
+
+    const off = JSON.parse(cli("add", "--prompt", "Alloc", "--repo", repo, "--id", "alloc-off", "--model", "claude=sonnet",
+      "--effort", "claude=medium", "--auto", "--allocate", "--json").out);
+    expect(off).toMatchObject({ written: true, allocated: false, job: { allocate: true, launch: "auto" } });
+    expect(JSON.parse(readFileSync(join(base, "jobs", "alloc-off.json"), "utf8")).allocate).toBe(true);
+    expect(cli("validate", "alloc-off").code).toBe(0);
+
+    writeFileSync(join(base, "state.json"), JSON.stringify({ agentAllocate: true, jobs: {} }));
+    const on = cli("add", "--prompt", "Alloc", "--repo", repo, "--id", "alloc-on", "--model", "claude=sonnet",
+      "--effort", "claude=medium", "--auto", "--allocate");
+    expect(on.code).toBe(0);
+    expect(on.out).toContain("shows as Auto");
+    rmSync(join(base, "state.json"));
+  });
+
+  test("the add message says whether the job gets allocated", () => {
+    expect(addedText({ allocate: true, launch: "auto" }, { agentAllocate: true })).toContain("shows as Auto");
+    expect(addedText({ allocate: true, launch: "approve" }, { agentAllocate: true })).toContain("shows as Saved");
+    const off = addedText({ allocate: true, launch: "auto" }, {});
+    expect(off).toContain("Needs allocation");
+    expect(off).toContain("Let agents allocate jobs");
+    expect(addedText({ launch: "approve" }, { agentAllocate: true })).not.toContain("allocate");
   });
 
   test("status of a job that isn't there, and usage errors", () => {

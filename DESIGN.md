@@ -79,7 +79,8 @@ Each job goes through these steps:
    running, and which of the job's agents can draw on them.
 2. **Set the allocation.** Open a **Needs allocation** row to choose Small, Medium or Large
    and set the agent, model and effort. **Estimate with a model** offers a recommendation
-   on request ([Estimating](#estimating-model-and-effort)).
+   on request ([Estimating](#estimating-model-and-effort)). A job an agent queued with
+   `"allocate": true` skips this step when you've turned on **Let agents allocate jobs**.
 3. **Launch.** **Auto** (the dialog's primary button) or **Launch now** saves the chosen allocation and starts or schedules the
    job. **Save allocation** keeps the choices for later. Each queue row shows whether its
    allowance permits a launch:
@@ -211,7 +212,8 @@ more, and comes after v1.
   not inflate it. The estimate is the median of recent clean runs (default 5 points before any
   history). It decides whether a job fits; it is not what protects the reserve.
 - **Pause switch** stops every dispatch; jobs just stay queued.
-- **Settings** (the gear in the panel): Pause, slots, the 5h and weekly reserves
+- **Settings** (the gear in the panel): Pause, slots, whether agents may allocate the jobs
+  they queue (`state.agentAllocate`, default off), the 5h and weekly reserves
   (`state.reserve`), and the timings in `timing.js` (`state.timing`: how often allowance and
   PRs are checked, the settle time, and how long quiet jobs, stopped PRs and cleanups are
   kept at), saved in `state.json`. The other reserves keep their defaults.
@@ -352,7 +354,8 @@ mod's own state.
   "priority": 2,                                         // 1 = highest; default 3
   "pr": "review",                                        // "off" (default), "review" or "merge"
   "base": "remote",                                      // "remote" (default), "local" or a branch name
-  "after": "add-schema-mfz1k2"                           // optional: the id (file name) of a job to wait for
+  "after": "add-schema-mfz1k2",                          // optional: the id (file name) of a job to wait for
+  "allocate": true                                       // optional: save the pinned allocation without a click
 }
 ```
 
@@ -377,6 +380,12 @@ re-queued no earlier than its `repeat` period after its last run, still waiting 
 and keeping its saved allocation.
 `"launch": "auto"` in the file enables Auto on **Save allocation**. The estimate and
 allocation live in state.
+`"allocate": true` (the CLI's `add --allocate`) asks the queue to save the allocation itself:
+when `state.agentAllocate` is on, the file pins a model and effort for one of its agents, and
+the job has no allocation, the queue saves that route with Auto from `launch`, the PR mode and
+`after`, records an `approved` event with `by: "agent"`, and notifies you. It does this only the
+first time it sees the job, so a job you unallocate stays unallocated. With the setting off the
+field is ignored and the job shows **Needs allocation** with the route prefilled.
 
 ### Permission profiles
 
@@ -555,7 +564,10 @@ and the job format must not depend on the mod runtime, so a daemon can be added 
    doesn't need to be typed (built in the add dialog: a small model suggests it from the
    prompt, and a typed title overrides it). Agents can queue jobs (built: the usage-queue skill
    drives `cli.js add`, which checks a job as the mod reads it and writes it atomically; `list`
-   and `status` report back). Allocation stays with you. Also: cost learning per size and route,
+   and `status` report back). Allocation stays with you, unless you turn on **Let agents
+   allocate jobs** in Settings: then a job added with `--allocate` (`"allocate": true`, which
+   needs a pinned model and effort) is allocated as its file says the first time the queue sees
+   it, and still goes through slots, the reserve and settle time like any Auto job. Also: cost learning per size and route,
    and background and space runs.
 6. Later: global auto approval, learned `expectedUse`, daemon mode (with the move to a
    database), held-reset suggestions.

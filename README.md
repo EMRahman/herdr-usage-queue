@@ -89,6 +89,11 @@ The gear in the panel's header opens **Settings**, saved in `state.json`:
 
 - **Auto launches**: On or Paused (the same as **Pause auto**).
 - **How many Auto jobs run at once**: One per agent, or One per model.
+- **Let agents allocate jobs**: Off (the default) or On. On: a job an agent adds with
+  `--allocate` is allocated as its file says (agent, model, effort, Auto, PR mode, wait) the
+  first time the queue sees it, with a notice and a `by: "agent"` history event. It then shows
+  as **Auto** or **Saved**, and you can still change or cancel it before it launches. Off: it
+  shows as **Needs allocation**, as any other job.
 - **Reserve**: the allowance the queue never spends, for the 5-hour and weekly windows.
 - **Timing**, each with its default:
 
@@ -151,8 +156,10 @@ in Codex), followed by what to queue, `list`, or `status <id>`:
 
 Or just ask: "add this to my usage queue" works too. The agent writes a self-contained prompt and
 queues the job with the mod's CLI. `uq` only runs when typed; `usage-queue` also runs when
-you ask in your own words. Jobs still
-appear as **Needs allocation**: the agent queues, you allocate and launch.
+you ask in your own words. Jobs
+appear as **Needs allocation**: the agent queues, you allocate and launch. If you tell the agent to
+allocate a job too, it adds `--allocate` (with `--model` and `--effort`), and with **Let agents
+allocate jobs** on in Settings the queue saves that allocation without a click.
 
 ```sh
 Q="bun ~/.config/herdr-app/mods/usage-queue/cli.js"
@@ -164,7 +171,7 @@ $Q validate                 # check every job file; exits 1 on errors
 ```
 
 `add` takes the same choices as the add dialog (`--agents`, `--model claude=opus --effort
-claude=high`, `--priority`, `--permissions`, `--pr`, `--base`, `--after`, `--auto`), uses the repo
+claude=high`, `--priority`, `--permissions`, `--pr`, `--base`, `--after`, `--auto`, and `--allocate`), uses the repo
 you're in (its main checkout, even from a worktree), and checks the job before writing it: an
 unknown agent, model or effort, an `--after` that names no job or makes a loop, or a repo that
 isn't there is refused. `validate` also warns about fields the queue ignores. `--dry-run` prints
@@ -188,6 +195,9 @@ the file without writing it, and `--json` works on every command. `bun …/cli.j
 
 `model` and `effort` are optional. Set both to prefill the allocation for an agent.
 `"launch": "auto"` enables Auto when you click **Save allocation**.
+`"allocate": true` asks the queue to save the pinned allocation itself (and Auto, if
+`"launch": "auto"`), the first time it sees the job. It needs `model` and `effort` for one of its
+agents and the **Let agents allocate jobs** setting on; otherwise it's ignored.
 `"permissions"` selects **Agent default** (`"default"` or omitted), **Plan** (`"plan"`), or
 **Edit** (`"edit"`). You can also pick a profile when adding a job in Herdr. The selected agent
 uses its own permission flags for Plan and Edit. See [permission profiles](DESIGN.md#permission-profiles)

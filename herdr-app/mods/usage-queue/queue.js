@@ -36,6 +36,7 @@ export function readJob(id, text) {
       pr: prModeOf(raw),
       permissions,
       after: typeof raw.after === "string" && raw.after.trim() ? raw.after.trim() : null,
+      allocate: raw.allocate === true,
       raw,
     },
   };
@@ -368,4 +369,16 @@ export function pinnedRoute(catalog, job) {
     }
   }
   return null;
+}
+
+/**
+ * The allocation an agent asked for with "allocate": true, saved without a click when the user
+ * turned on "Let agents allocate jobs" (state.agentAllocate), or null. Only for a job the queue
+ * hasn't allocated and whose file pins a full route; Auto, PR mode and the wait come from the file.
+ */
+export function agentAllocation(job, state, catalog, now = Date.now()) {
+  if (!state?.agentAllocate || !job.allocate || state.jobs?.[job.id]?.approval) return null;
+  const route = pinnedRoute(catalog, job);
+  if (!route) return null;
+  return { at: now, hash: job.hash, route, auto: job.launch === "auto", pr: job.pr, after: job.after, by: "agent" };
 }
