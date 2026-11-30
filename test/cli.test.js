@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedText, checkJob, jobFromOptions, repoNameOf, run, statusOf } from "../herdr-app/mods/usage-queue/cli.js";
+import { addedText, checkJob, jobFromOptions, listOrder, repoNameOf, run, statusOf, timeOf } from "../herdr-app/mods/usage-queue/cli.js";
 import { readJob } from "../herdr-app/mods/usage-queue/queue.js";
 
 const job = (id, extra = {}) => readJob(id, JSON.stringify({ prompt: "Do it", repo: "~/r", ...extra })).job;
@@ -113,12 +113,55 @@ test("add's options become a job file the mod reads back the same", () => {
     launch: "auto", pr: "review", permissions: "edit", after: "x", model: { claude: "opus" }, effort: { claude: "high" } });
 });
 
+describe("timeOf and listOrder", () => {
+  const H = 3_600_000, M = 60_000, NOW = 100 * 24 * H;
+  const a = { ...job("a"), hash: "ha", createdAt: NOW - 3 * H };
+  const launched = (l) => ({ jobs: { a: { approval: { hash: "ha", route }, launched: { hash: "ha", at: NOW - 14 * M, ...l } } } });
+
+  test("queued, launched, finished, merged", () => {
+    expect(timeOf(a, { jobs: {} }, NOW)).toEqual({ at: NOW - 3 * H, atKind: "queued", when: "queued 3h ago" });
+    expect(timeOf({ ...a, createdAt: 0 }, { jobs: {} }, NOW)).toEqual({ at: null, atKind: "queued", when: "queued" });
+    expect(timeOf(a, launched({}), NOW, "working")).toEqual({ at: NOW - 14 * M, atKind: "launched", when: "working for 14m" });
+    expect(timeOf(a, launched({ braked: { reason: "x" } }), NOW, "braked").when).toBe("launched 14m ago");
+    expect(timeOf(a, launched({ finishedAt: NOW - 27 * H }), NOW, "done"))
+      .toEqual({ at: NOW - 27 * H, atKind: "finished", when: "finished 1d 3h ago" });
+    expect(timeOf(a, launched({ pr: { mode: "merge", phase: "merged", number: 4, changedAt: NOW - 2 * H } }), NOW, "done"))
+      .toEqual({ at: NOW - 2 * H, atKind: "finished", when: "merged 2h ago" });
+    expect(timeOf(a, launched({ markedFinishedAt: NOW - H, pr: { mode: "merge", phase: "in-review", number: 4 } }), NOW, "done").when)
+      .toBe("finished 1h ago");
+  });
+
+  test("a finished job with no recorded time falls back to its launch", () => {
+    expect(timeOf(a, launched({ pr: { mode: "merge", phase: "merged", number: 4 } }), NOW, "done"))
+      .toMatchObject({ at: NOW - 14 * M, atKind: "launched", when: "launched 14m ago" });
+  });
+
+  test("an edited job's old launch doesn't count", () => {
+    const state = { jobs: { a: { approval: { hash: "old", route }, launched: { hash: "old", at: NOW - H, finishedAt: NOW - M } } } };
+    expect(timeOf(a, state, NOW).atKind).toBe("queued");
+  });
+
+  test("unfinished by priority first, then finished newest first", () => {
+    const rows = [
+      { id: "old-done", phase: "done", priority: 1, at: NOW - 7 * 24 * H },
+      { id: "low", phase: "working", priority: 5, at: NOW - H },
+      { id: "new-done", phase: "done", priority: 5, at: NOW - H },
+      { id: "high", phase: "needs-allocation", priority: 1, at: NOW - 9 * H },
+      { id: "unknown-done", phase: "done", priority: 1, at: null },
+      { id: "b-mid", phase: "auto", priority: 3, at: NOW },
+      { id: "a-mid", phase: "pr", priority: 3, at: NOW },
+    ];
+    expect(rows.sort(listOrder).map((r) => r.id)).toEqual(["high", "a-mid", "b-mid", "low", "new-done", "old-done", "unknown-done"]);
+  });
+});
+
 describe("the commands, end to end", () => {
   let dir, base, repo, worktree;
   const git = (cwd, ...args) => Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  const NOW = Date.UTC(2026, 10, 30, 12);
   const cli = (...argv) => {
     const lines = [];
-    const code = run(argv, { base, out: (l) => lines.push(l) });
+    const code = run(argv, { base, out: (l) => lines.push(l), now: NOW });
     return { code, out: lines.join("\n") };
   };
 
@@ -169,6 +212,50 @@ describe("the commands, end to end", () => {
       expect(docs.repoName).toBe("repo");
       expect(JSON.parse(cli("status", "docs", "--json").out).repoName).toBe("repo");
     } finally { rmSync(join(base, "state.json"), { force: true }); }
+  });
+
+  test("list shows a time on every job: unfinished first, finished newest first; status shows times too", () => {
+    const H = 3_600_000;
+    const launched = (id, l) => {
+      const hash = new Bun.CryptoHasher("sha256").update(readFileSync(join(base, "jobs", `${id}.json`), "utf8")).digest("hex").slice(0, 16);
+      return { createdAt: NOW - 50 * H, approval: { hash, route }, launched: { hash, at: NOW - 4 * H, branch: "b", folder: "/f", ...l } };
+    };
+    cli("add", "--prompt", "Old", "--repo", repo, "--id", "t-old", "--priority", "1");
+    cli("add", "--prompt", "New", "--repo", repo, "--id", "t-new", "--priority", "5");
+    cli("add", "--prompt", "Run", "--repo", repo, "--id", "t-run", "--priority", "4");
+    const state = { jobs: {
+      docs: { createdAt: NOW - 3 * H }, publish: { createdAt: NOW - 2 * H },
+      "t-old": launched("t-old", { finishedAt: NOW - 7 * 24 * H }),
+      "t-new": launched("t-new", { pr: { mode: "merge", phase: "merged", number: 9, changedAt: NOW - 2 * H } }),
+      "t-run": launched("t-run", {}),
+    } };
+    writeFileSync(join(base, "state.json"), JSON.stringify(state));
+    try {
+      const { jobs } = JSON.parse(cli("list", "--json").out);
+      const ids = jobs.map((j) => j.id);
+      expect(ids.slice(-2)).toEqual(["t-new", "t-old"]);
+      expect(ids.indexOf("t-run")).toBeLessThan(ids.indexOf("t-new"));
+      expect(jobs.every((j) => typeof j.at === "number" && j.when)).toBe(true);
+      const byId = Object.fromEntries(jobs.map((j) => [j.id, j]));
+      expect(byId.docs).toMatchObject({ at: NOW - 3 * H, atKind: "queued", when: "queued 3h ago" });
+      expect(byId["t-run"]).toMatchObject({ at: NOW - 4 * H, atKind: "launched", when: "working for 4h" });
+      expect(byId["t-new"]).toMatchObject({ at: NOW - 2 * H, atKind: "finished", when: "merged 2h ago" });
+      expect(byId["t-old"]).toMatchObject({ atKind: "finished", when: "finished 7d ago" });
+
+      const text = cli("list").out;
+      expect(text).toContain("Merged repo#9 · merged 2h ago");
+      expect(text).toContain("Working · working for 4h");
+      expect(text.indexOf("t-new")).toBeLessThan(text.indexOf("t-old"));
+
+      expect(JSON.parse(cli("status", "t-new", "--json").out)).toMatchObject({ at: NOW - 2 * H, atKind: "finished" });
+      const st = cli("status", "t-new").out;
+      expect(st).toContain("launched 4h ago (");
+      expect(st).toContain("merged 2h ago (");
+      expect(cli("status", "docs").out).toContain("queued 3h ago (");
+    } finally {
+      rmSync(join(base, "state.json"), { force: true });
+      for (const id of ["t-old", "t-new", "t-run"]) rmSync(join(base, "jobs", `${id}.json`), { force: true });
+    }
   });
 
   test("--dry-run checks without writing", () => {
