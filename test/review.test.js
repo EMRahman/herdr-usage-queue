@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  approvedAt, clip, newFeedback, prInstructions, prModeOf, readPR, reviewStep, roundMessage, sendArgs,
+  approvedAt, clip, newFeedback, prInstructions, prModeOf, readPR, reviewStep, roundMessage, sendArgs, doneNotIdle,
 } from "../herdr-app/mods/usage-queue/review.js";
 
 const ME = "EMRahman";
@@ -150,5 +150,17 @@ describe("sendArgs", () => {
 
   test("a done agent (after a turn, unseen) is sent to: hc's --if has no \"done\"", () => {
     expect(sendArgs("t40", "done", "hi")).toEqual(["send", "t40", "hi"]);
+  });
+});
+
+describe("doneNotIdle", () => {
+  test("spots hc refusing a guarded send because the agent is done", () => {
+    expect(doneNotIdle("t81 is done, not idle")).toBe(true);
+  });
+
+  test("leaves other failures alone", () => {
+    expect(doneNotIdle("t81 is working, not idle")).toBe(false);
+    expect(doneNotIdle("no such terminal: t81")).toBe(false);
+    expect(doneNotIdle(undefined)).toBe(false);
   });
 });
