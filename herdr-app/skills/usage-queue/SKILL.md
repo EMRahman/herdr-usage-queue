@@ -59,7 +59,7 @@ Add `--json` to any command for machine-readable output. Exit code 1 means error
 - `--title "…"`: short, imperative, under ~60 characters. Always give one.
 - `--repo <path>`: defaults to the repo you're in. From inside a worktree it uses the main
   checkout, which outlives the worktree.
-- `--agents claude,codex`: which agents may do it (default `claude`).
+- `--agents claude,codex`: which agents may do it, or "all" (default `claude`).
 - `--model claude=sonnet --effort claude=medium`: prefill the allocation. Only when the user
   named a model or effort; otherwise the user sizes it or asks the queue to estimate.
 - `--priority N`: 1 is highest, default 3.

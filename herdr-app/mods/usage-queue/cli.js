@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { agentOf, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
+import { agentOf, DEFAULT_CATALOG, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
 import { agentLights, allocationFor, blockedBy, finishedAt, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
 import { judgeAll, LIGHT_WORD, poolsFromReport, reserveOf } from "./rule.js";
 import { ago, duration } from "./time.js";
@@ -420,7 +420,7 @@ const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance
             --prompt <text> | --prompt-file <path> | --prompt -   (stdin)     required
             --title <text>        short title (default: the prompt's first line)
             --repo <path>         git repo (default: the one you're in; its main checkout)
-            --agents claude,codex agents that may do it (default: claude)
+            --agents claude,codex agents that may do it, or "all" (default: claude)
             --model claude=sonnet --effort claude=medium   prefill the allocation (repeatable)
             --priority <1..>      1 = highest (default 3)
             --permissions default|plan|edit
@@ -465,8 +465,13 @@ function readPrompt(v) {
 }
 
 /** The job file's object from add's options. */
-export function jobFromOptions(v, prompt, repo) {
-  const agents = (v.agents ?? "claude").split(",").map((a) => a.trim()).filter(Boolean);
+export function jobFromOptions(v, prompt, repo, catalog = null) {
+  let agents;
+  if (v.agents === "all") {
+    agents = (catalog?.agents ?? DEFAULT_CATALOG.agents).map((a) => a.id);
+  } else {
+    agents = (v.agents ?? "claude").split(",").map((a) => a.trim()).filter(Boolean);
+  }
   const model = pairs(v.model, "model"), effort = pairs(v.effort, "effort");
   const raw = { about: v.title?.trim() || undefined, prompt: prompt.trim(), where: { worktree: { repo } }, agents };
   if (Object.keys(model).length) raw.model = model;
@@ -488,7 +493,7 @@ function add(v, base, out) {
   const repo = mainCheckout(repoArg);
   if (!repo) throw new UsageError(`${repoArg} isn't in a git repository. Pass --repo <path>.`);
   const { state, catalog, jobs, dir } = loadAll(base);
-  const raw = jobFromOptions(v, prompt, tilde(repo));
+  const raw = jobFromOptions(v, prompt, tilde(repo), catalog);
   const title = raw.about ?? prompt.trim().split("\n")[0].slice(0, 120);
   const id = v.id ?? jobId(title);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) throw new UsageError(`--id may use letters, digits, ".", "_" and "-".`);
