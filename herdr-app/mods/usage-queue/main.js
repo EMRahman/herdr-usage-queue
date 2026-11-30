@@ -23,7 +23,7 @@ import { dependencyMap } from "./graph.js";
 import { fetchPR, findPR, mergePR, myLogin, prHead, prState, rateLimit } from "./github.js";
 import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.js";
 import { buildEstimatePrompt, jobTask, launchJob, runEstimate } from "./launch.js";
-import { MAX_ROUNDS, reviewStep, roundMessage, sendArgs } from "./review.js";
+import { MAX_ROUNDS, doneNotIdle, reviewStep, roundMessage, sendArgs } from "./review.js";
 import {
   agentAllocation, agentLights, allocationFor, applyJobFields, blockedBy, brakeSteps, canBrake, canWaitFor, classify, dueToLaunch, estimatorChoices,
   finishedAt, holdsSlot, isFinished, jobFields, jobId, newestFirst, jobText, PARALLEL, parallelOf, pinnedRoute, proposeRoute, routeOptions,
@@ -336,6 +336,14 @@ async function patchLaunch(id, launched, change) {
   changed();
 }
 
+/** Types a message to an agent that isn't working. When the queue saw it "idle" but hc finds it
+ *  "done", the guarded send is refused every time; send it again without the guard. */
+async function hcSend(address, status, message) {
+  const r = await exec("hc", sendArgs(address, status, message), { timeout: 75_000 });
+  if (r.code === 0 || status !== "idle" || !doneNotIdle(hcError(r))) return r;
+  return exec("hc", sendArgs(address, "done", message), { timeout: 75_000 });
+}
+
 const hcError = (result) => {
   try {
     const message = JSON.parse(result.stderr)?.error?.message;
@@ -406,7 +414,7 @@ async function resumeJob(job, launched, agent) {
   } else {
     if (!live.agent || live.agent.address !== agent.address || !["idle", "done"].includes(live.status)) return;
     const message = entry.launched.noBrake ? "Carry on where you left off." : "The allowance is back. Carry on where you left off.";
-    const result = await exec("hc", sendArgs(agent.address, live.status, message), { timeout: 75_000 });
+    const result = await hcSend(agent.address, live.status, message);
     if (result.code !== 0) throw new Error(hcError(result));
   }
   const now = Date.now();
@@ -494,7 +502,7 @@ const canSendRound = (launched) => launched && !launched.braked &&
  *  Returns "" when it went, else why it didn't. */
 async function sendRound(launched, agent, message) {
   if (agent) {
-    const r = await exec("hc", sendArgs(agent.address, agent.status, message), { timeout: 75_000 });
+    const r = await hcSend(agent.address, agent.status, message);
     if (r.code === 0) return "";
     return `hc send to ${agent.address} (${agent.status}) failed: ${hcError(r)}`;
   }

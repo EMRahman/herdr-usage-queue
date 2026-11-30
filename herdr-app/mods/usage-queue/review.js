@@ -108,6 +108,13 @@ export function sendArgs(terminal, status, message) {
   return ["send", ...(status === "idle" ? ["--if", "idle"] : []), terminal, message];
 }
 
+/** Whether a guarded `hc send` was refused because the agent had moved from "idle" to "done"
+ *  (hc's own reading can be ahead of, or disagree with, the status the queue saw). A "done"
+ *  agent isn't working either, so the send is retried without the guard. */
+export function doneNotIdle(error) {
+  return /\bis done, not idle\b/.test(String(error ?? ""));
+}
+
 /** What the launch adds to the job's prompt when a PR is wanted. */
 export function prInstructions({ branch, baseBranch, mode }) {
   return [
