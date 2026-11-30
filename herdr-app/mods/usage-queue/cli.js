@@ -105,6 +105,12 @@ export function repoNameOf(job, pr = null) {
   return basename(String(job.repo ?? "").replace(/[\\/]+$/, "")) || null;
 }
 
+/** The job's launch, if it's for the job as it is now (an edited job's old launch doesn't count). */
+function currentLaunch(job, state) {
+  const s = state.jobs?.[job.id] ?? {};
+  return allocationFor(job, state) && s.launched?.hash === job.hash ? s.launched : null;
+}
+
 /** Where a job is, in the queue's words: { phase, text }. Allowance isn't read here; the sidebar
  *  shows it. phase: needs-allocation | saved | auto | waiting | working | braked | pr | needs-you | done */
 export function statusOf(job, jobs, state) {
@@ -310,7 +316,7 @@ export function addedText(raw, state) {
 function list(v, base, out) {
   const { state, jobs, problems } = loadAll(base);
   const rows = jobs.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
-    .map((job) => ({ id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo, repoName: repoNameOf(job, state.jobs?.[job.id]?.launched?.pr), ...statusOf(job, jobs, state) }));
+    .map((job) => ({ id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo, repoName: repoNameOf(job, currentLaunch(job, state)?.pr), ...statusOf(job, jobs, state) }));
   if (v.json) { out(JSON.stringify({ jobs: rows, problems }, null, 2)); return 0; }
   if (!rows.length && !problems.length) out("No jobs. Add one with: add --prompt \"…\"");
   for (const r of rows) out(`${r.id}\n  ${r.title}\n  ${r.text}`);

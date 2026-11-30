@@ -160,6 +160,17 @@ describe("the commands, end to end", () => {
     expect(status).toMatchObject({ id: "publish", repoName: "repo", after: "docs", phase: "waiting", allocation: null, launched: null });
   });
 
+  test("list's repoName ignores an edited job's old launch", () => {
+    const state = { jobs: { docs: { approval: { hash: "old", route: {} },
+      launched: { hash: "old", at: 1, pr: { mode: "merge", phase: "merged", number: 3, url: "https://github.com/o/old-repo/pull/3" } } } } };
+    writeFileSync(join(base, "state.json"), JSON.stringify(state));
+    try {
+      const docs = JSON.parse(cli("list", "--json").out).jobs.find((j) => j.id === "docs");
+      expect(docs.repoName).toBe("repo");
+      expect(JSON.parse(cli("status", "docs", "--json").out).repoName).toBe("repo");
+    } finally { rmSync(join(base, "state.json"), { force: true }); }
+  });
+
   test("--dry-run checks without writing", () => {
     const r = cli("add", "--prompt", "Try", "--repo", repo, "--id", "try", "--dry-run");
     expect(r.code).toBe(0);
