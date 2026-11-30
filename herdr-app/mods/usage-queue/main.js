@@ -2025,18 +2025,30 @@ export default class UsageQueue extends View {
           .map((a) => a.id));
         // A job being edited keeps the agents its file names, installed or not.
         if (!this.editing) {
-          for (const id of [...this.agents]) if (!this.installed.has(id)) this.agents.delete(id);
-          if (!this.agents.size && this.installed.size) this.agents.add([...this.installed][0]);
+          if (!this.draftHadAgents) {
+            this.agents = new Set(this.availableAgents());
+          } else {
+            for (const id of [...this.agents]) if (!this.installed.has(id)) this.agents.delete(id);
+            if (!this.agents.size && this.installed.size) this.agents.add([...this.installed][0]);
+          }
         }
       } catch {}
       cx.notify();
     });
   }
 
+  /** The agents available to run a job: installed agents if known, else all catalog agents. */
+  availableAgents() {
+    const installed = this.installed;
+    if (!installed || !installed.size) return data.catalog.agents.map((a) => a.id);
+    return data.catalog.agents.filter((a) => installed.has(a.id)).map((a) => a.id);
+  }
+
   // The other fields first: setting a text field may fire its change handler, which reads them.
   applyDraft(d) {
     this.repo = d?.repo || this.focusedRepo;
-    this.agents = new Set(d?.agents ?? ["claude", "codex"]);
+    this.draftHadAgents = Boolean(d?.agents);
+    this.agents = new Set(d?.agents ?? this.availableAgents());
     this.priority = d?.priority ?? 2;
     this.prMode = d?.pr ?? "off";
     this.permissions = d?.permissions ?? "default";
@@ -2158,6 +2170,8 @@ export default class UsageQueue extends View {
       waitOptions.push(jobById(original) ?? { id: original, title: `${original} (not in the queue)` });
     }
     const afterId = waitOptions.some((j) => j.id === this.afterId) ? this.afterId : null;
+    const available = this.availableAgents();
+    const allSelected = available.length > 0 && available.every((id) => this.agents.has(id));
     const label = (text) => div().pt(14).pb(6).text_size(11.5).text_color(t.dim).child(text);
     const status = this.titleStatus;
     const statusText = this.titleManual ? "· typed by you"
@@ -2249,16 +2263,26 @@ export default class UsageQueue extends View {
       .child(div().pt(6).truncate().text_size(11.5).text_color(this.repo ? t.muted : t.dim)
         .child(this.repo || "Choose a repo open in Herdr, or a folder"))
       .child(label("Agents that may do it"))
-      .child(h_flex().gap(6).flex_wrap().children(data.catalog.agents.map((a) => {
-        const missing = this.installed && !this.installed.has(a.id);
-        return chip(t, `agent-${a.id}`, missing ? `${a.name} (not installed)` : a.name, this.agents.has(a.id), (_e, cx) => {
-          // A job being edited may name one that isn't installed: it can be taken off, not put back.
-          if (missing && !this.agents.has(a.id)) return;
-          if (this.agents.has(a.id)) this.agents.delete(a.id); else this.agents.add(a.id);
+      .child(h_flex().gap(6).flex_wrap()
+        .when(available.length > 1, (el) => el.child(chip(t, "agent-all", "All available", allSelected, (_e, cx) => {
+          if (allSelected) {
+            for (const id of available) this.agents.delete(id);
+          } else {
+            for (const id of available) this.agents.add(id);
+          }
           this.keepDraft(cx);
           cx.notify();
-        });
-      })))
+        }, allSelected ? "Deselect all available agents" : "Select all available agents")))
+        .children(data.catalog.agents.map((a) => {
+          const missing = this.installed && !this.installed.has(a.id);
+          return chip(t, `agent-${a.id}`, missing ? `${a.name} (not installed)` : a.name, this.agents.has(a.id), (_e, cx) => {
+            // A job being edited may name one that isn't installed: it can be taken off, not put back.
+            if (missing && !this.agents.has(a.id)) return;
+            if (this.agents.has(a.id)) this.agents.delete(a.id); else this.agents.add(a.id);
+            this.keepDraft(cx);
+            cx.notify();
+          });
+        })))
       .child(label("Priority"))
       .child(h_flex().gap(6).children([1, 2, 3].map((n) => chip(t, `prio-${n}`, ["", "1 · high", "2 · normal", "3 · low"][n],
         this.priority === n, (_e, cx) => { this.priority = n; this.keepDraft(cx); cx.notify(); }))))

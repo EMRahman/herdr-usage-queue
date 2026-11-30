@@ -114,6 +114,15 @@ test("add's options become a job file the mod reads back the same", () => {
     launch: "auto", pr: "review", permissions: "edit", after: "x", model: { claude: "opus" }, effort: { claude: "high" } });
 });
 
+test("add with --agents all selects all catalog agents", () => {
+  const defaultRaw = jobFromOptions({ agents: "all" }, "Fix it", "~/r");
+  expect(defaultRaw.agents).toEqual(["claude", "codex", "agy"]);
+
+  const customCatalog = { agents: [{ id: "claude" }, { id: "pi" }] };
+  const customRaw = jobFromOptions({ agents: "all" }, "Fix it", "~/r", customCatalog);
+  expect(customRaw.agents).toEqual(["claude", "pi"]);
+});
+
 describe("timeOf and listOrder", () => {
   const H = 3_600_000, M = 60_000, NOW = 100 * 24 * H;
   const a = { ...job("a"), hash: "ha", createdAt: NOW - 3 * H };
