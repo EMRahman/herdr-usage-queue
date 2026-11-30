@@ -30,7 +30,7 @@ import {
   routeStatus, settlingPools, slotOf, takenSlots, waitFor,
 } from "./queue.js";
 import { activeRepos, mainCheckout } from "./repos.js";
-import { judgeAll, RESERVE, RESERVE_CHOICES, reserveOf } from "./rule.js";
+import { judgeAll, LIGHT_WORD, RESERVE, RESERVE_CHOICES, reserveOf } from "./rule.js";
 import { suggestTitle, titleChoices } from "./title.js";
 import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
@@ -60,7 +60,6 @@ const TITLE_MIN_PROMPT = 12;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // Fixed light colors, as Usage Monitor's: their meaning shouldn't depend on the theme.
 const LIGHT = { green: "#2fbf71", yellow: "#d4a72c", red: "#e5534b" };
-const LIGHT_WORD = { green: "Ready", yellow: "Open", red: "Not yet" };
 
 // Each coding agent's logo, from Herdr's own program icons (its icons/ folder), as Usage Monitor
 // shows them. An agent without one (a catalog addition) shows its name instead.

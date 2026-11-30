@@ -16,7 +16,8 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { agentOf, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
-import { allocationFor, blockedBy, finishedAt, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
+import { agentLights, allocationFor, blockedBy, finishedAt, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
+import { judgeAll, LIGHT_WORD, poolsFromReport, reserveOf } from "./rule.js";
 import { ago, duration } from "./time.js";
 
 // --- Pure: checking a job file, and saying where a job is ---
@@ -119,8 +120,8 @@ function currentLaunch(job, state) {
   return allocationFor(job, state) && s.launched?.hash === job.hash ? s.launched : null;
 }
 
-/** Where a job is, in the queue's words: { phase, text }. Allowance isn't read here; the sidebar
- *  shows it. phase: needs-allocation | saved | auto | waiting | working | braked | pr | needs-you | done */
+/** Where a job is, in the queue's words: { phase, text }. Allowance isn't judged per job here;
+ *  the summary shows it per agent. phase: needs-allocation | saved | auto | waiting | working | braked | pr | needs-you | done */
 export function statusOf(job, jobs, state) {
   const s = state.jobs?.[job.id] ?? {};
   const allocation = allocationFor(job, state);
@@ -244,12 +245,67 @@ export function summarize(jobs, state, now = Date.now()) {
 /** "Fix the flaky auth test in the login…": at most n characters. */
 export const shorten = (text, n = 50) => (text.length <= n ? text : text.slice(0, n - 1).trimEnd() + "…");
 
-/** summarize's result as short lines for a narrow screen. */
-export function summaryLines({ counts, active, doneRecently, hiddenDone }, now = Date.now()) {
+// --- Pure: allowance, as the sidebar's lights judge it ---
+
+/** How old a reading may be when its provider has no ttl, before the CLI calls it unknown. */
+export const MAX_READING_AGE_MS = HOUR;
+
+/**
+ * Allowance from Usage Monitor's bridge report, one entry per coding agent, as the sidebar's
+ * lights (agentLights over judgeAll, with the reserve from Settings). Returns
+ * { allowance: [{ agent, name, light, word, pool, left, window, resetsAt, reserve, reason, readAt, stale }] | null,
+ *   allowanceError }: allowance is null (and allowanceError says why) when nothing can be judged.
+ * left/window/resetsAt/reserve describe the agent's best pool's tightest window: the one nearest
+ * its reserve, where the queue brakes.
+ */
+export function allowanceOf(report, catalog, state, now = Date.now()) {
+  const pools = poolsFromReport(report);
+  if (!pools.length) return { allowance: null, allowanceError: "Usage Monitor has no readings yet" };
+  const reserve = reserveOf(state);
+  const judged = judgeAll(pools, now, reserve);
+  const lights = agentLights(catalog, pools, judged);
+  if (!lights.length) return { allowance: null, allowanceError: "Usage Monitor has no reading for a coding agent" };
+  const reserveFor = (w) => reserve[w.kind] ?? reserve.other;
+  const allowance = lights.map(({ agent, pools: own, judgement: j }) => {
+    const pool = own.find((p) => p.id === j.id) ?? own[0];
+    const tight = [...(pool.windows ?? [])].sort((a, b) => (a.leftPct - reserveFor(a)) - (b.leftPct - reserveFor(b)))[0] ?? null;
+    const age = j.readAt === null ? null : now - j.readAt;
+    const stale = j.reading === "stale" || j.reading === "missing" || (!pool.ttl && age !== null && age > MAX_READING_AGE_MS);
+    return {
+      agent: agent.id, name: agent.name, light: stale ? null : j.light, word: stale ? null : LIGHT_WORD[j.light], pool: pool.id,
+      left: tight ? Math.round(tight.leftPct) : null, window: tight?.label ?? null, resetsAt: tight?.resetsAt ?? null,
+      reserve: tight ? reserveFor(tight) : null, reason: j.reason, readAt: j.readAt, stale,
+    };
+  });
+  if (allowance.every((a) => a.stale)) {
+    const newest = Math.max(...allowance.map((a) => a.readAt ?? -Infinity));
+    return { allowance: null, allowanceError: Number.isFinite(newest) ? `Usage Monitor's reading is ${duration(now - newest)} old` : "Usage Monitor's reading has no time" };
+  }
+  return { allowance, allowanceError: null };
+}
+
+/** allowanceOf's result as short lines: one per agent, then whether auto launches are paused. */
+export function allowanceLines({ allowance, allowanceError }, paused = false, now = Date.now()) {
+  const lines = allowance
+    ? allowance.map((a) => {
+      if (a.stale) return `${a.name}: unknown (${a.readAt === null ? "reading has no time" : `reading is ${duration(now - a.readAt)} old`})`;
+      const resets = a.resetsAt && a.resetsAt > now ? `, resets in ${duration(a.resetsAt - now)}` : "";
+      const left = a.left === null ? "" : ` · ${a.left}% left of ${a.window}${resets} · brake at ${a.reserve}%`;
+      return `${a.name}: ${a.light} (${a.word})${left}`;
+    })
+    : [`Allowance: unknown (${allowanceError})`];
+  if (paused) lines.push("Auto launches are paused");
+  return lines;
+}
+
+/** summarize's result as short lines for a narrow screen. `allowance` is allowanceLines' lines,
+ *  shown after the counts. */
+export function summaryLines({ counts, active, doneRecently, hiddenDone }, now = Date.now(), allowance = []) {
   const lines = [];
   const doneToday = counts.done ? `${counts.done} done today` : null;
   const busy = URGENCY.filter((p) => counts[p]).map((p) => `${counts[p]} ${PHASE_WORDS[p]}`);
   lines.push(busy.length ? [...busy, doneToday].filter(Boolean).join(" · ") : ["Nothing queued or running", doneToday].filter(Boolean).join(" · "));
+  lines.push(...allowance);
   for (const r of active) {
     lines.push(`- ${shorten(r.title)}: ${r.text} · ${r.when}`);
     if (r.next) lines.push(`  → ${r.next}${r.prUrl ? ` ${r.prUrl}` : ""}`);
@@ -330,6 +386,32 @@ function history(base, id, days = 14) {
   return events;
 }
 
+/**
+ * Usage Monitor's cached report: { report } or { error }. Runs its bridge with --cached (never a
+ * fresh reading: that's Herdr's job) using the bun in its config.json, else this one, and gives up
+ * after `timeoutMs`. The equivalent of store.js's readReport, which imports Herdr.
+ */
+export function readCachedReport(home, timeoutMs = 5_000) {
+  const bridge = join(home, "mods", "usage-monitor", "bridge.js");
+  if (!existsSync(bridge)) return { error: "Usage Monitor isn't installed" };
+  const configured = readJSON(join(home, "mods", "usage-monitor", "config.json"), {})?.bun;
+  const candidates = [...new Set([configured ? expandHome(configured) : null, process.execPath, "bun"].filter(Boolean))];
+  for (const bun of candidates) {
+    let r;
+    try {
+      r = Bun.spawnSync([bun, bridge, "--cached"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: timeoutMs });
+    } catch { continue; } // no such bun: try the next
+    if (r.exitedDueToTimeout || r.signalCode) return { error: "Usage Monitor's bridge didn't answer in time" };
+    if (r.exitCode !== 0) return { error: `Usage Monitor's bridge failed${lastLine(r.stderr) ? `: ${lastLine(r.stderr)}` : ""}` };
+    try {
+      const report = JSON.parse(r.stdout.toString()).report;
+      return report ? { report } : { error: "Usage Monitor has no readings yet" };
+    } catch { return { error: "Usage Monitor's bridge gave something unreadable" }; }
+  }
+  return { error: "couldn't find Bun to run Usage Monitor's bridge" };
+}
+const lastLine = (buf) => String(buf ?? "").trim().split("\n").at(-1)?.slice(0, 120) ?? "";
+
 // --- Commands ---
 
 const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance.
@@ -350,9 +432,11 @@ const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance
                                   the "Let agents allocate jobs" setting is on
             --id <id>             file name (default: from the title, plus the time)
             --dry-run             check and print the file without writing it
-  status    With no id (or: summary): the queue at a glance. Counts by phase, each
-            job that isn't done (most urgent first, with what to do when it needs
-            you), and what finished in the last 24 hours.
+  status    With no id (or: summary): the queue at a glance. Counts by phase,
+            allowance per agent (the sidebar's light, the window nearest its
+            reserve, where it brakes; from Usage Monitor's cached reading), whether
+            auto launches are paused, each job that isn't done (most urgent first,
+            with what to do when it needs you), and what finished in the last 24 hours.
   status    <id>: one job, its allocation, launch, PR and recent history, with times.
   list      Every job, where it is and when: unfinished jobs first (by priority),
             then finished ones, newest first. Jobs finished more than 2 days ago
@@ -455,17 +539,30 @@ function list(v, base, out, now) {
   return 0;
 }
 
-function summary(v, base, out, now) {
-  const { state, jobs, problems } = loadAll(base);
+function summary(v, base, out, now, readReport) {
+  const { state, catalog, jobs, problems } = loadAll(base);
   const result = summarize(jobs, state, now);
-  if (v.json) { out(JSON.stringify({ ...result, problems }, null, 2)); return 0; }
-  for (const line of summaryLines(result, now)) out(line);
+  let allowance;
+  try {
+    const { report, error } = readReport(dirname(base));
+    allowance = error ? { allowance: null, allowanceError: error } : allowanceOf(report, catalog, state, now);
+  } catch (e) {
+    allowance = { allowance: null, allowanceError: `couldn't read it (${e?.message ?? e})` };
+  }
+  const paused = Boolean(state.paused);
+  if (v.json) {
+    const json = { ...result, problems, allowance: allowance.allowance, paused };
+    if (allowance.allowanceError) json.allowanceError = allowance.allowanceError;
+    out(JSON.stringify(json, null, 2));
+    return 0;
+  }
+  for (const line of summaryLines(result, now, allowanceLines(allowance, paused, now))) out(line);
   if (problems.length) out(`${problems.length} job file${problems.length === 1 ? "" : "s"} can't be read: run validate`);
   return 0;
 }
 
-function status(v, ids, base, out, now) {
-  if (!ids.length) return summary(v, base, out, now);
+function status(v, ids, base, out, now, readReport) {
+  if (!ids.length) return summary(v, base, out, now, readReport);
   if (ids.length !== 1) throw new UsageError("status takes one job id (see list), or none for a summary.");
   const id = ids[0].replace(/\.json$/, "");
   const { state, jobs, problems } = loadAll(base);
@@ -524,8 +621,9 @@ function validate(v, targets, base, out) {
   return failed ? 1 : 0;
 }
 
-/** Runs one command; resolves with the exit code. `out` prints a line. */
-export function run(argv, { base = join(appHome(), "usage-queue"), out = console.log, now = Date.now() } = {}) {
+/** Runs one command; resolves with the exit code. `out` prints a line. `readReport(appHome)`
+ *  gives Usage Monitor's cached report ({ report } or { error }); tests pass their own. */
+export function run(argv, { base = join(appHome(), "usage-queue"), out = console.log, now = Date.now(), readReport = readCachedReport } = {}) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -547,8 +645,8 @@ export function run(argv, { base = join(appHome(), "usage-queue"), out = console
   try {
     if (command === "add") return add(v, base, out);
     if (command === "list") return list(v, base, out, now);
-    if (command === "summary") return summary(v, base, out, now);
-    if (command === "status") return status(v, rest, base, out, now);
+    if (command === "summary") return summary(v, base, out, now, readReport);
+    if (command === "status") return status(v, rest, base, out, now, readReport);
     if (command === "validate") return validate(v, rest, base, out);
     throw new UsageError(`Unknown command ${command}.`);
   } catch (e) {

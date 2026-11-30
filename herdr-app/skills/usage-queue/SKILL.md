@@ -25,8 +25,10 @@ it is the request:
 - work to queue, e.g. `/uq fix the flaky auth test and open a PR` (use this conversation for
   context when writing the prompt);
 - nothing, `status`, or "how's the queue?": run `status` (no id; the summary) and reply in at
-  most about 5 lines, starting with a one-line verdict (e.g. "One PR needs you; two working.").
-  Name what needs the user and what to do, with the PR link. Phones read this, so keep it short;
+  most about 5 lines, starting with a one-line verdict that includes allowance: whether queued
+  work can launch now (e.g. "One PR needs you; two working; Claude has allowance, Codex is at
+  its reserve." or "…; allowance unknown, so Auto may not launch."). Name what needs the user
+  and what to do, with the PR link. Phones read this, so keep it short;
 - `list`, or "show me everything": run `list` (`list --all` to include jobs finished more than
   2 days ago) and summarise;
 - `status <id>`: run `status <id>` and summarise.
@@ -43,7 +45,7 @@ it, refuses a job that would never launch, and writes the file atomically.
 | Command | Does |
 |---|---|
 | `add --prompt "…" --title "…"` | Queue a job. Prints its id. |
-| `status` (or `summary`) | The queue at a glance: counts, unfinished jobs most urgent first, done today |
+| `status` (or `summary`) | The queue at a glance: counts, allowance per agent, unfinished jobs most urgent first, done today |
 | `list [--all]` | Every job, where it is and when (`--all`: also those done over 2 days ago) |
 | `status <id>` | One job: allocation, launch, PR, recent history |
 | `validate [<id>…]` | Check job files (all by default) |
@@ -94,10 +96,17 @@ Add `--json` to any command for machine-readable output. Exit code 1 means error
 ## Checking on jobs
 
 `status` with no id is the short summary: a first line of counts by phase ("2 working · 1 needs
-you · 3 done today", or "Nothing queued or running"), one line per unfinished job (most urgent
-first, with what to do and the PR url when it needs the user), and up to 3 jobs done in the
-last 24 hours. Its `--json` is `{ counts, active, doneRecently, hiddenDone }`; needs-you rows in
-`active` carry `next` and `prUrl`.
+you · 3 done today", or "Nothing queued or running"), then allowance, one line per agent as
+Herdr's sidebar lights judge it ("Claude: green (Ready) · 62% left of 5h session, resets in 2h ·
+brake at 25%"; green: allowance would go unused, so worth running; yellow: room above the
+reserve; red: at the reserve, nothing launches and running jobs brake), "Auto launches are
+paused" when they are, then one line per unfinished job (most urgent first, with what to do and
+the PR url when it needs the user), and up to 3 jobs done in the last 24 hours. Allowance comes
+from Usage Monitor's cached reading; when that's missing or old it says "Allowance: unknown (…)",
+and Herdr's sidebar may know better. Its `--json` is `{ counts, active, doneRecently, hiddenDone,
+paused, allowance, allowanceError? }`; needs-you rows in `active` carry `next` and `prUrl`;
+`allowance` is `[{ agent, light, left, window, resetsAt, reserve, … }]`, or null with
+`allowanceError` saying why.
 
 `list` shows each job's phase: `needs-allocation`, `saved`, `auto`, `waiting` (on another
 job), `working`, `braked` (paused at the allowance reserve; it resumes by itself), `pr`,
@@ -105,7 +114,7 @@ job), `working`, `braked` (paused at the allowance reserve; it resumes by itself
 3h ago"; in `--json`, `at` in ms and `atKind`: `finished`, `launched` or `queued`). Unfinished
 jobs come first by priority, then finished ones, newest first; jobs finished more than 2 days ago
 are left out (its last line says how many) unless `--all`. `status <id>` adds the branch,
-worktree folder, PR number and recent events, with times. Allowance (the traffic lights) is only shown in Herdr.
+worktree folder, PR number and recent events, with times. Allowance is in the `status` summary only.
 
 ## Don't
 
