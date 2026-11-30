@@ -146,11 +146,12 @@ To remove it, delete the `usage-queue` block from the layout file and the mod fo
 ## Queue jobs from an agent or the command line
 
 Type **`/usage-queue`** or **`/uq`** in Claude Code or Antigravity (**`$usage-queue`** or **`$uq`**
-in Codex), followed by what to queue, `list`, or `status <id>`:
+in Codex), followed by what to queue, nothing or `status` (a short summary), `list`, or `status <id>`:
 
 ```
 /uq fix the flaky auth test and open a PR
 /uq split this plan into PRs and queue them in order
+/uq            # how's the queue? a few lines, phone-sized
 /uq list
 ```
 
@@ -165,7 +166,8 @@ allocate jobs** on in Settings the queue saves that allocation without a click.
 Q="bun ~/.config/herdr-app/mods/usage-queue/cli.js"
 $Q add --title "Add the schema" --prompt-file plan.md --pr review     # prints the job's id
 $Q add --title "Migrate readers" --prompt "…" --after add-the-schema-mx1a2b3c --pr review
-$Q list                     # every job and where it is: needs-allocation, waiting, working, PR, done…
+$Q status                   # the queue at a glance (also: summary)
+$Q list                     # every job and where it is (--all: also jobs done over 2 days ago)
 $Q status <id>              # one job: allocation, branch, worktree, PR, recent history
 $Q validate                 # check every job file; exits 1 on errors
 ```

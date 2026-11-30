@@ -3,7 +3,8 @@
 // starts main.js; install.ts copies this file beside it so it can reuse the pure modules.
 //
 //   bun cli.js add --prompt "…" [--title …] [--repo .] [--after <id>] …   queue a job
-//   bun cli.js list [--json]                                               every job, where it is and when
+//   bun cli.js status [--json]   (or summary)                              the queue at a glance
+//   bun cli.js list [--all] [--json]                                       jobs, where they are and when
 //   bun cli.js status <id> [--json]                                        one job, with its history
 //   bun cli.js validate [<id or file>…] [--json]                           check job files
 //
@@ -106,6 +107,12 @@ export function repoNameOf(job, pr = null) {
   return basename(String(job.repo ?? "").replace(/[\\/]+$/, "")) || null;
 }
 
+/** "london-game#36" for a launch with a watched PR, else null. */
+function prLabel(job, launched) {
+  const w = launched?.pr && launched.pr.mode !== "off" ? launched.pr : null;
+  return w ? `${repoNameOf(job, launched.pr) ?? ""}#${w.number}` : null;
+}
+
 /** The job's launch, if it's for the job as it is now (an edited job's old launch doesn't count). */
 function currentLaunch(job, state) {
   const s = state.jobs?.[job.id] ?? {};
@@ -120,8 +127,7 @@ export function statusOf(job, jobs, state) {
   const launched = allocation && s.launched?.hash === job.hash ? s.launched : null;
   if (launched) {
     const w = launched.pr && launched.pr.mode !== "off" ? launched.pr : null;
-    const name = repoNameOf(job, launched.pr);
-    const pr = w ? `${name ?? ""}#${w.number}` : "";
+    const pr = prLabel(job, launched) ?? "";
     if (isFinished(s)) {
       if (launched.markedFinishedAt) return { phase: "done", text: "Finished (marked by you)" };
       return { phase: "done", text: w ? `Merged ${pr}` : "Done: the agent finished" };
@@ -176,6 +182,85 @@ export function listOrder(a, b) {
   if (doneA !== doneB) return doneA ? 1 : -1;
   if (doneA) return (b.at ?? -Infinity) - (a.at ?? -Infinity) || a.id.localeCompare(b.id);
   return a.priority - b.priority || a.id.localeCompare(b.id);
+}
+
+/** list's row for a job. */
+function rowOf(job, jobs, state, now) {
+  const launched = currentLaunch(job, state);
+  return { id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo,
+    repoName: repoNameOf(job, launched?.pr), ...withTime(job, jobs, state, now) };
+}
+
+const HOUR = 3_600_000;
+/** Done jobs older than this are left out of list unless --all. */
+export const LIST_DONE_MS = 48 * HOUR;
+/** Done jobs newer than this are "done today" in the summary. */
+export const RECENT_DONE_MS = 24 * HOUR;
+
+/** Whether a done row finished more than `ms` ago (one with no known time counts as recent). */
+const doneBefore = (row, now, ms) => row.phase === "done" && row.at !== null && row.at < now - ms;
+
+/** The summary's order and words for each phase that isn't done: most urgent first. */
+export const URGENCY = ["needs-you", "braked", "working", "pr", "waiting", "auto", "saved", "needs-allocation"];
+const PHASE_WORDS = { "needs-you": "needs you", braked: "braked", working: "working", pr: "in PR", waiting: "waiting",
+  auto: "on Auto", saved: "saved", "needs-allocation": "to allocate" };
+
+/** What to do about a needs-you job, and its PR url when known: { next, prUrl }. */
+export function nextStep(job, state) {
+  const launched = currentLaunch(job, state);
+  const pr = launched?.pr?.mode && launched.pr.mode !== "off" ? launched.pr : null;
+  const prUrl = typeof pr?.url === "string" ? pr.url : null;
+  if (pr?.phase === "needs-you") return { next: "Review the PR", prUrl };
+  if (pr?.phase === "closed") return { next: "Its PR was closed: reopen it, or mark the job finished in the queue", prUrl };
+  if (pr?.phase === "ended") return { next: "The queue stopped watching its PR: check it", prUrl };
+  if (pr?.goneNoted) return { next: `Look in its space${launched.folder ? ` (${tilde(launched.folder)})` : ""}`, prUrl };
+  return { next: null, prUrl };
+}
+
+/**
+ * The queue at a glance: { counts: {phase: n}, active: [rows], doneRecently: [rows], hiddenDone }.
+ * active: jobs that aren't done, most urgent first (URGENCY, then priority, then id); needs-you
+ * rows carry `next` and `prUrl`. doneRecently: done in the last RECENT_DONE_MS, newest first.
+ * counts.done counts those; hiddenDone counts the older done jobs left out.
+ */
+export function summarize(jobs, state, now = Date.now()) {
+  const rows = jobs.map((job) => {
+    const row = rowOf(job, jobs, state, now);
+    if (row.phase === "needs-you") Object.assign(row, nextStep(job, state));
+    if (row.phase === "done") row.pr = prLabel(job, currentLaunch(job, state));
+    return row;
+  });
+  const rank = (r) => URGENCY.indexOf(r.phase);
+  const active = rows.filter((r) => r.phase !== "done")
+    .sort((a, b) => rank(a) - rank(b) || a.priority - b.priority || a.id.localeCompare(b.id));
+  const done = rows.filter((r) => r.phase === "done").sort(listOrder);
+  const doneRecently = done.filter((r) => !doneBefore(r, now, RECENT_DONE_MS));
+  const counts = {};
+  for (const r of active) counts[r.phase] = (counts[r.phase] ?? 0) + 1;
+  if (doneRecently.length) counts.done = doneRecently.length;
+  return { counts, active, doneRecently, hiddenDone: done.length - doneRecently.length };
+}
+
+/** "Fix the flaky auth test in the login…": at most n characters. */
+export const shorten = (text, n = 50) => (text.length <= n ? text : text.slice(0, n - 1).trimEnd() + "…");
+
+/** summarize's result as short lines for a narrow screen. */
+export function summaryLines({ counts, active, doneRecently, hiddenDone }, now = Date.now()) {
+  const lines = [];
+  const doneToday = counts.done ? `${counts.done} done today` : null;
+  const busy = URGENCY.filter((p) => counts[p]).map((p) => `${counts[p]} ${PHASE_WORDS[p]}`);
+  lines.push(busy.length ? [...busy, doneToday].filter(Boolean).join(" · ") : ["Nothing queued or running", doneToday].filter(Boolean).join(" · "));
+  for (const r of active) {
+    lines.push(`- ${shorten(r.title)}: ${r.text} · ${r.when}`);
+    if (r.next) lines.push(`  → ${r.next}${r.prUrl ? ` ${r.prUrl}` : ""}`);
+  }
+  if (doneRecently.length) {
+    const named = doneRecently.slice(0, 3).map((r) => `${shorten(r.title, 40)} (${[r.pr, r.at === null ? null : ago(r.at, now)].filter(Boolean).join(", ")})`);
+    const more = doneRecently.length - named.length;
+    lines.push(`Done today: ${named.join(", ")}${more ? `, and ${more} more` : ""}`);
+  }
+  if (hiddenDone) lines.push(`${hiddenDone} done earlier: list --all shows everything`);
+  return lines;
 }
 
 // --- Files ---
@@ -265,9 +350,13 @@ const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance
                                   the "Let agents allocate jobs" setting is on
             --id <id>             file name (default: from the title, plus the time)
             --dry-run             check and print the file without writing it
-  list      Every job, where it is and when: unfinished jobs first (by priority),
-            then finished ones, newest first.
+  status    With no id (or: summary): the queue at a glance. Counts by phase, each
+            job that isn't done (most urgent first, with what to do when it needs
+            you), and what finished in the last 24 hours.
   status    <id>: one job, its allocation, launch, PR and recent history, with times.
+  list      Every job, where it is and when: unfinished jobs first (by priority),
+            then finished ones, newest first. Jobs finished more than 2 days ago
+            are left out unless --all.
   validate  [<id or file>…]: check job files (default: all). Exits 1 on errors.
 
   --json on any command prints JSON. Jobs live in <app home>/usage-queue/jobs/
@@ -355,18 +444,29 @@ export function addedText(raw, state) {
 
 function list(v, base, out, now) {
   const { state, jobs, problems } = loadAll(base);
-  const rows = jobs
-    .map((job) => ({ id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo, repoName: repoNameOf(job, currentLaunch(job, state)?.pr), ...withTime(job, jobs, state, now) }))
-    .sort(listOrder);
-  if (v.json) { out(JSON.stringify({ jobs: rows, problems }, null, 2)); return 0; }
-  if (!rows.length && !problems.length) out("No jobs. Add one with: add --prompt \"…\"");
+  const all = jobs.map((job) => rowOf(job, jobs, state, now)).sort(listOrder);
+  const rows = v.all ? all : all.filter((r) => !doneBefore(r, now, LIST_DONE_MS));
+  const hiddenDone = all.length - rows.length;
+  if (v.json) { out(JSON.stringify({ jobs: rows, problems, hiddenDone }, null, 2)); return 0; }
+  if (!all.length && !problems.length) out("No jobs. Add one with: add --prompt \"…\"");
   for (const r of rows) out(`${r.id}\n  ${r.title}\n  ${r.text} · ${r.when}`);
   for (const p of problems) out(`${p.id}\n  can't be read: ${p.error}`);
+  if (hiddenDone) out(`${hiddenDone} done more than 2 days ago not shown: list --all shows them.`);
+  return 0;
+}
+
+function summary(v, base, out, now) {
+  const { state, jobs, problems } = loadAll(base);
+  const result = summarize(jobs, state, now);
+  if (v.json) { out(JSON.stringify({ ...result, problems }, null, 2)); return 0; }
+  for (const line of summaryLines(result, now)) out(line);
+  if (problems.length) out(`${problems.length} job file${problems.length === 1 ? "" : "s"} can't be read: run validate`);
   return 0;
 }
 
 function status(v, ids, base, out, now) {
-  if (ids.length !== 1) throw new UsageError("status takes one job id (see list).");
+  if (!ids.length) return summary(v, base, out, now);
+  if (ids.length !== 1) throw new UsageError("status takes one job id (see list), or none for a summary.");
   const id = ids[0].replace(/\.json$/, "");
   const { state, jobs, problems } = loadAll(base);
   const job = jobs.find((j) => j.id === id);
@@ -435,7 +535,7 @@ export function run(argv, { base = join(appHome(), "usage-queue"), out = console
         agents: { type: "string" }, model: { type: "string", multiple: true }, effort: { type: "string", multiple: true },
         priority: { type: "string" }, permissions: { type: "string" }, pr: { type: "string" }, base: { type: "string" },
         after: { type: "string" }, auto: { type: "boolean" }, allocate: { type: "boolean" }, id: { type: "string" }, "dry-run": { type: "boolean" },
-        json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+        all: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
       },
     });
   } catch (e) {
@@ -447,6 +547,7 @@ export function run(argv, { base = join(appHome(), "usage-queue"), out = console
   try {
     if (command === "add") return add(v, base, out);
     if (command === "list") return list(v, base, out, now);
+    if (command === "summary") return summary(v, base, out, now);
     if (command === "status") return status(v, rest, base, out, now);
     if (command === "validate") return validate(v, rest, base, out);
     throw new UsageError(`Unknown command ${command}.`);
