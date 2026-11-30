@@ -39,7 +39,7 @@ it, refuses a job that would never launch, and writes the file atomically.
 | Command | Does |
 |---|---|
 | `add --prompt "…" --title "…"` | Queue a job. Prints its id. |
-| `list` | Every job and where it is |
+| `list` | Every job, where it is and when |
 | `status <id>` | One job: allocation, launch, PR, recent history |
 | `validate [<id>…]` | Check job files (all by default) |
 
@@ -90,8 +90,10 @@ Add `--json` to any command for machine-readable output. Exit code 1 means error
 
 `list` shows each job's phase: `needs-allocation`, `saved`, `auto`, `waiting` (on another
 job), `working`, `braked` (paused at the allowance reserve; it resumes by itself), `pr`,
-`needs-you`, `done`. `status <id>` adds the branch, worktree folder, PR number and recent
-events. Allowance (the traffic lights) is only shown in Herdr.
+`needs-you`, `done`, and its most relevant time ("merged 2h ago", "working for 14m", "queued
+3h ago"; in `--json`, `at` in ms and `atKind`: `finished`, `launched` or `queued`). Unfinished
+jobs come first by priority, then finished ones, newest first. `status <id>` adds the branch,
+worktree folder, PR number and recent events, with times. Allowance (the traffic lights) is only shown in Herdr.
 
 ## Don't
 

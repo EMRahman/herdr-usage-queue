@@ -3,19 +3,20 @@
 // starts main.js; install.ts copies this file beside it so it can reuse the pure modules.
 //
 //   bun cli.js add --prompt "…" [--title …] [--repo .] [--after <id>] …   queue a job
-//   bun cli.js list [--json]                                               every job and where it is
+//   bun cli.js list [--json]                                               every job, where it is and when
 //   bun cli.js status <id> [--json]                                        one job, with its history
 //   bun cli.js validate [<id or file>…] [--json]                           check job files
 //
 // It writes only new job files (atomically, so the mod's folder watcher never sees half a file)
 // and reads state.json and history/. Allocating and launching stay with you, in the queue.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { agentOf, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
-import { allocationFor, blockedBy, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
+import { allocationFor, blockedBy, finishedAt, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
+import { ago, duration } from "./time.js";
 
 // --- Pure: checking a job file, and saying where a job is ---
 
@@ -140,6 +141,43 @@ export function statusOf(job, jobs, state) {
   return { phase: "saved", text: "Allocation saved: launch it from the queue" };
 }
 
+/**
+ * A job's most relevant time: when it finished, else when it launched, else when it was queued.
+ * Returns { at, atKind, when }: at is ms (or null if unknown), atKind "finished" | "launched" |
+ * "queued", when the words for it ("merged 2h ago", "working for 14m", "queued 3h ago").
+ * `phase` is statusOf's: a launched job reads "working for …" only while it's working.
+ */
+export function timeOf(job, state, now = Date.now(), phase = null) {
+  const s = state.jobs?.[job.id] ?? {};
+  const launched = currentLaunch(job, state);
+  if (launched) {
+    const done = finishedAt(s);
+    if (done !== null) {
+      const merged = !launched.markedFinishedAt && launched.pr && launched.pr.mode !== "off";
+      return { at: done, atKind: "finished", when: `${merged ? "merged" : "finished"} ${ago(done, now)}` };
+    }
+    if (Number.isFinite(launched.at)) {
+      return { at: launched.at, atKind: "launched", when: phase === "working" ? `working for ${duration(now - launched.at)}` : `launched ${ago(launched.at, now)}` };
+    }
+  }
+  const at = Number.isFinite(job.createdAt) && job.createdAt > 0 ? job.createdAt : null;
+  return { at, atKind: "queued", when: at === null ? "queued" : `queued ${ago(at, now)}` };
+}
+
+/** statusOf and timeOf together. */
+function withTime(job, jobs, state, now) {
+  const st = statusOf(job, jobs, state);
+  return { ...st, ...timeOf(job, state, now, st.phase) };
+}
+
+/** list's order: jobs that aren't done by priority (then id), then done jobs newest first. */
+export function listOrder(a, b) {
+  const doneA = a.phase === "done", doneB = b.phase === "done";
+  if (doneA !== doneB) return doneA ? 1 : -1;
+  if (doneA) return (b.at ?? -Infinity) - (a.at ?? -Infinity) || a.id.localeCompare(b.id);
+  return a.priority - b.priority || a.id.localeCompare(b.id);
+}
+
 // --- Files ---
 
 /** The Herdr app's home: $HERDR_APP_HOME, else the one this file is installed in, else ~/.config/herdr-app. */
@@ -168,7 +206,8 @@ function loadAll(base) {
     const { job, error } = readJob(id, text);
     if (error) { problems.push({ id, error }); continue; }
     job.hash = hashText(text);
-    job.createdAt = state.jobs[id]?.createdAt ?? 0;
+    // The queue records createdAt when it first sees a job; until then, the file's time stands in.
+    job.createdAt = state.jobs[id]?.createdAt ?? statSync(join(dir, name)).mtimeMs;
     jobs.push(job);
   }
   return { state, catalog, jobs, problems, texts, dir };
@@ -226,8 +265,9 @@ const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance
                                   the "Let agents allocate jobs" setting is on
             --id <id>             file name (default: from the title, plus the time)
             --dry-run             check and print the file without writing it
-  list      Every job and where it is.
-  status    <id>: one job, its allocation, launch, PR and recent history.
+  list      Every job, where it is and when: unfinished jobs first (by priority),
+            then finished ones, newest first.
+  status    <id>: one job, its allocation, launch, PR and recent history, with times.
   validate  [<id or file>…]: check job files (default: all). Exits 1 on errors.
 
   --json on any command prints JSON. Jobs live in <app home>/usage-queue/jobs/
@@ -313,18 +353,19 @@ export function addedText(raw, state) {
   return `It shows in Usage Queue as "Needs allocation"${after}. Size and launch it there${raw.launch === "auto" ? " (Auto turns on when you save the allocation)" : ""}.${off}`;
 }
 
-function list(v, base, out) {
+function list(v, base, out, now) {
   const { state, jobs, problems } = loadAll(base);
-  const rows = jobs.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
-    .map((job) => ({ id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo, repoName: repoNameOf(job, currentLaunch(job, state)?.pr), ...statusOf(job, jobs, state) }));
+  const rows = jobs
+    .map((job) => ({ id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo, repoName: repoNameOf(job, currentLaunch(job, state)?.pr), ...withTime(job, jobs, state, now) }))
+    .sort(listOrder);
   if (v.json) { out(JSON.stringify({ jobs: rows, problems }, null, 2)); return 0; }
   if (!rows.length && !problems.length) out("No jobs. Add one with: add --prompt \"…\"");
-  for (const r of rows) out(`${r.id}\n  ${r.title}\n  ${r.text}`);
+  for (const r of rows) out(`${r.id}\n  ${r.title}\n  ${r.text} · ${r.when}`);
   for (const p of problems) out(`${p.id}\n  can't be read: ${p.error}`);
   return 0;
 }
 
-function status(v, ids, base, out) {
+function status(v, ids, base, out, now) {
   if (ids.length !== 1) throw new UsageError("status takes one job id (see list).");
   const id = ids[0].replace(/\.json$/, "");
   const { state, jobs, problems } = loadAll(base);
@@ -341,18 +382,21 @@ function status(v, ids, base, out) {
   const events = history(base, id).slice(-10);
   const result = {
     id, title: job.title, repo: job.repo, repoName: repoNameOf(job, launched?.pr), agents: job.agents, priority: job.priority, after: waitFor(job, state) ?? null,
-    ...statusOf(job, jobs, state),
+    ...withTime(job, jobs, state, now),
     allocation: allocation ? { ...allocation.route, auto: Boolean(allocation.auto), pr: allocation.pr ?? job.pr } : null,
     launched: launched ? { at: launched.at, branch: launched.branch, folder: launched.folder, pr: launched.pr ?? null } : null,
     history: events,
   };
   if (v.json) { out(JSON.stringify(result, null, 2)); return 0; }
-  out(`${job.title}  (${id})\n  ${result.text}`);
+  const date = (ms) => new Date(ms).toLocaleString();
+  out(`${job.title}  (${id})\n  ${result.text} · ${result.when}`);
   out(`  repo ${job.repo} · ${job.agents.join(", ")} · priority ${job.priority}${result.after ? ` · after ${result.after}` : ""}`);
   if (result.allocation) out(`  allocation: ${result.allocation.agent} · ${result.allocation.model} · ${result.allocation.effort}${result.allocation.auto ? " · Auto" : ""}`);
-  if (launched) out(`  launched ${new Date(launched.at).toLocaleString()} on ${launched.branch} in ${tilde(launched.folder ?? "")}`);
+  if (result.atKind === "queued" && result.at !== null) out(`  queued ${ago(result.at, now)} (${date(result.at)})`);
+  if (launched) out(`  launched ${ago(launched.at, now)} (${date(launched.at)}) on ${launched.branch} in ${tilde(launched.folder ?? "")}`);
+  if (result.atKind === "finished") out(`  ${result.when} (${date(result.at)})`);
   if (launched?.pr?.number) out(`  PR ${repoNameOf(job, launched.pr) ?? ""}#${launched.pr.number}${launched.pr.url ? ` ${launched.pr.url}` : ""}`);
-  if (events.length) out(`  history:\n${events.map((e) => `    ${new Date(e.at).toLocaleString()}  ${e.type}`).join("\n")}`);
+  if (events.length) out(`  history:\n${events.map((e) => `    ${ago(e.at, now)} (${date(e.at)})  ${e.type}`).join("\n")}`);
   return 0;
 }
 
@@ -381,7 +425,7 @@ function validate(v, targets, base, out) {
 }
 
 /** Runs one command; resolves with the exit code. `out` prints a line. */
-export function run(argv, { base = join(appHome(), "usage-queue"), out = console.log } = {}) {
+export function run(argv, { base = join(appHome(), "usage-queue"), out = console.log, now = Date.now() } = {}) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -402,8 +446,8 @@ export function run(argv, { base = join(appHome(), "usage-queue"), out = console
   if (!command || v.help || command === "help") { out(HELP); return command || v.help ? 0 : 2; }
   try {
     if (command === "add") return add(v, base, out);
-    if (command === "list") return list(v, base, out);
-    if (command === "status") return status(v, rest, base, out);
+    if (command === "list") return list(v, base, out, now);
+    if (command === "status") return status(v, rest, base, out, now);
     if (command === "validate") return validate(v, rest, base, out);
     throw new UsageError(`Unknown command ${command}.`);
   } catch (e) {
