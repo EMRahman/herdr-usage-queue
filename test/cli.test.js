@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedText, checkJob, jobFromOptions, listOrder, repoNameOf, run, statusOf, timeOf } from "../herdr-app/mods/usage-queue/cli.js";
+import { addedText, checkJob, jobFromOptions, listOrder, repoNameOf, run, shorten, statusOf, summarize, summaryLines, timeOf } from "../herdr-app/mods/usage-queue/cli.js";
 import { readJob } from "../herdr-app/mods/usage-queue/queue.js";
 
 const job = (id, extra = {}) => readJob(id, JSON.stringify({ prompt: "Do it", repo: "~/r", ...extra })).job;
@@ -155,6 +155,64 @@ describe("timeOf and listOrder", () => {
   });
 });
 
+describe("summarize and summaryLines", () => {
+  const H = 3_600_000, NOW = Date.UTC(2026, 10, 30, 12);
+  const mk = (id, title, extra = {}) => ({ ...job(id, { about: title, ...extra }), hash: `h-${id}`, createdAt: NOW - 30 * H });
+  const ok = (id, l = {}, extra = {}) => ({ approval: { hash: `h-${id}`, route, ...extra }, launched: { hash: `h-${id}`, at: NOW - 3 * H, ...l } });
+  const merged = (id, n, hoursAgo) => ok(id, { pr: { mode: "merge", phase: "merged", number: n, url: `https://github.com/o/game/pull/${n}`, changedAt: NOW - hoursAgo * H } });
+  const jobs = [
+    mk("alloc", "Needs sizing"), mk("auto", "On auto"), mk("saved", "Saved one"), mk("wait", "Waiter", { after: "alloc" }),
+    mk("pr", "In review"), mk("work", "Busy"), mk("brake", "Braked one"), mk("you", "Look at me"), mk("gone", "Gone agent"),
+    mk("d1", "Done 1"), mk("d2", "Done 2"), mk("d3", "Done 3"), mk("d4", "Done 4"), mk("old", "Old done"),
+  ];
+  const state = { jobs: {
+    auto: { approval: { hash: "h-auto", route, auto: true } }, saved: { approval: { hash: "h-saved", route } },
+    pr: ok("pr", { pr: { mode: "review", phase: "in-review", number: 5 } }), work: ok("work"),
+    brake: ok("brake", { braked: { reason: "allowance at the reserve" } }),
+    you: ok("you", { pr: { mode: "review", phase: "needs-you", number: 6, url: "https://github.com/o/game/pull/6" } }),
+    gone: ok("gone", { folder: "/tmp/wt", pr: { mode: "review", phase: "working", number: null, goneNoted: true } }),
+    d1: merged("d1", 1, 1), d2: merged("d2", 2, 5), d3: ok("d3", { finishedAt: NOW - 10 * H }), d4: merged("d4", 4, 23), old: merged("old", 9, 25),
+  } };
+  const s = summarize(jobs, state, NOW);
+
+  test("counts by phase leave out zeros; done counts only the last 24 hours", () => {
+    expect(s.counts).toEqual({ "needs-you": 2, braked: 1, working: 1, pr: 1, waiting: 1, auto: 1, saved: 1, "needs-allocation": 1, done: 4 });
+    expect(s.hiddenDone).toBe(1);
+    expect(summaryLines(s, NOW)[0]).toBe("2 needs you · 1 braked · 1 working · 1 in PR · 1 waiting · 1 on Auto · 1 saved · 1 to allocate · 4 done today");
+  });
+
+  test("active jobs, most urgent first; needs-you says what to do", () => {
+    expect(s.active.map((r) => r.id)).toEqual(["gone", "you", "brake", "work", "pr", "wait", "auto", "saved", "alloc"]);
+    expect(s.active[0]).toMatchObject({ next: "Look in its space (/tmp/wt)", prUrl: null });
+    expect(s.active[1]).toMatchObject({ next: "Review the PR", prUrl: "https://github.com/o/game/pull/6" });
+    const lines = summaryLines(s, NOW);
+    expect(lines).toContain("  → Review the PR https://github.com/o/game/pull/6");
+    expect(lines).toContain("- Busy: Working · working for 3h");
+  });
+
+  test("recent done: newest first, at most 3 named, cut off at 24 hours", () => {
+    expect(s.doneRecently.map((r) => r.id)).toEqual(["d1", "d2", "d3", "d4"]);
+    const lines = summaryLines(s, NOW);
+    expect(lines.at(-2)).toBe("Done today: Done 1 (game#1, 1h ago), Done 2 (game#2, 5h ago), Done 3 (10h ago), and 1 more");
+    expect(lines.at(-1)).toBe("1 done earlier: list --all shows everything");
+    // Two hours later, d4 is past the cutoff too.
+    const later = summarize(jobs, state, NOW + 2 * H);
+    expect(later.doneRecently.map((r) => r.id)).toEqual(["d1", "d2", "d3"]);
+    expect(later.hiddenDone).toBe(2);
+  });
+
+  test("nothing queued or running", () => {
+    const done = [mk("d1", "Done 1")];
+    expect(summaryLines(summarize(done, { jobs: { d1: merged("d1", 1, 1) } }, NOW), NOW)[0]).toBe("Nothing queued or running · 1 done today");
+    expect(summaryLines(summarize([], { jobs: {} }, NOW), NOW)).toEqual(["Nothing queued or running"]);
+  });
+
+  test("long titles are shortened", () => {
+    expect(shorten("x".repeat(80))).toHaveLength(50);
+    expect(shorten("short")).toBe("short");
+  });
+});
+
 describe("the commands, end to end", () => {
   let dir, base, repo, worktree;
   const git = (cwd, ...args) => Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -231,7 +289,12 @@ describe("the commands, end to end", () => {
     } };
     writeFileSync(join(base, "state.json"), JSON.stringify(state));
     try {
-      const { jobs } = JSON.parse(cli("list", "--json").out);
+      const recent = JSON.parse(cli("list", "--json").out);
+      expect(recent.jobs.map((j) => j.id)).not.toContain("t-old");
+      expect(recent.hiddenDone).toBe(1);
+      expect(cli("list").out).toEndWith("1 done more than 2 days ago not shown: list --all shows them.");
+      const { jobs, hiddenDone } = JSON.parse(cli("list", "--all", "--json").out);
+      expect(hiddenDone).toBe(0);
       const ids = jobs.map((j) => j.id);
       expect(ids.slice(-2)).toEqual(["t-new", "t-old"]);
       expect(ids.indexOf("t-run")).toBeLessThan(ids.indexOf("t-new"));
@@ -242,7 +305,7 @@ describe("the commands, end to end", () => {
       expect(byId["t-new"]).toMatchObject({ at: NOW - 2 * H, atKind: "finished", when: "merged 2h ago" });
       expect(byId["t-old"]).toMatchObject({ atKind: "finished", when: "finished 7d ago" });
 
-      const text = cli("list").out;
+      const text = cli("list", "--all").out;
       expect(text).toContain("Merged repo#9 · merged 2h ago");
       expect(text).toContain("Working · working for 4h");
       expect(text.indexOf("t-new")).toBeLessThan(text.indexOf("t-old"));
@@ -302,6 +365,38 @@ describe("the commands, end to end", () => {
     expect(off).toContain("Needs allocation");
     expect(off).toContain("Let agents allocate jobs");
     expect(addedText({ launch: "approve" }, { agentAllocate: true })).not.toContain("allocate");
+  });
+
+  test("status with no id, or summary, prints the queue at a glance", () => {
+    const H = 3_600_000;
+    const hash = (id) => new Bun.CryptoHasher("sha256").update(readFileSync(join(base, "jobs", `${id}.json`), "utf8")).digest("hex").slice(0, 16);
+    cli("add", "--prompt", "Add GPS view", "--repo", repo, "--id", "s-done");
+    cli("add", "--prompt", "Fix login", "--repo", repo, "--id", "s-pr");
+    const launched = (id, l) => ({ approval: { hash: hash(id), route }, launched: { hash: hash(id), at: NOW - 3 * H, ...l } });
+    writeFileSync(join(base, "state.json"), JSON.stringify({ jobs: {
+      "s-done": launched("s-done", { pr: { mode: "merge", phase: "merged", number: 36, url: "https://github.com/o/london-game/pull/36", changedAt: NOW - 2 * H } }),
+      "s-pr": launched("s-pr", { pr: { mode: "review", phase: "needs-you", number: 7, url: "https://github.com/o/app/pull/7" } }),
+    } }));
+    try {
+      const a = cli("status"), b = cli("summary");
+      expect(a.code).toBe(0);
+      expect(a.out).toBe(b.out);
+      const lines = a.out.split("\n");
+      expect(lines[0]).toStartWith("1 needs you · ");
+      expect(lines[0]).toEndWith(" · 1 done today");
+      expect(lines[1]).toBe("- Fix login: PR app#7 needs you · launched 3h ago");
+      expect(lines[2]).toBe("  → Review the PR https://github.com/o/app/pull/7");
+      expect(lines.at(-1)).toBe("Done today: Add GPS view (london-game#36, 2h ago)");
+      const json = JSON.parse(cli("status", "--json").out);
+      expect(json).toMatchObject({ counts: { "needs-you": 1, done: 1 }, hiddenDone: 0, doneRecently: [{ id: "s-done", pr: "london-game#36" }] });
+      expect(json.active[0]).toMatchObject({ id: "s-pr", phase: "needs-you", next: "Review the PR", prUrl: "https://github.com/o/app/pull/7", repoName: "app" });
+      expect(JSON.parse(cli("summary", "--json").out)).toEqual(json);
+      expect(cli("status", "s-pr").out).toContain("Fix login  (s-pr)");
+      expect(cli("status", "a", "b").code).toBe(2);
+    } finally {
+      rmSync(join(base, "state.json"), { force: true });
+      for (const id of ["s-done", "s-pr"]) rmSync(join(base, "jobs", `${id}.json`), { force: true });
+    }
   });
 
   test("status of a job that isn't there, and usage errors", () => {

@@ -36,7 +36,7 @@ describe("skillFiles", () => {
     const claude = skillFiles(template, CLI, "claude");
     expect(head(claude["uq/SKILL.md"])["disable-model-invocation"]).toBe("true");
     expect(head(claude["usage-queue/SKILL.md"])["disable-model-invocation"]).toBeUndefined();
-    expect(head(claude["uq/SKILL.md"])["argument-hint"]).toBe("[what to queue | list | status <id>]");
+    expect(head(claude["uq/SKILL.md"])["argument-hint"]).toBe("[what to queue | status | list | status <id>]");
 
     const codex = skillFiles(template, CLI, "codex");
     expect(codex["uq/agents/openai.yaml"]).toContain("allow_implicit_invocation: false");

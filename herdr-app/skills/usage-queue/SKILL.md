@@ -24,8 +24,12 @@ it is the request:
 
 - work to queue, e.g. `/uq fix the flaky auth test and open a PR` (use this conversation for
   context when writing the prompt);
-- `list`, or nothing: run `list` and summarise what's waiting, working and needs the user;
-- `status <id>`: run `status` and summarise.
+- nothing, `status`, or "how's the queue?": run `status` (no id; the summary) and reply in at
+  most about 5 lines, starting with a one-line verdict (e.g. "One PR needs you; two working.").
+  Name what needs the user and what to do, with the PR link. Phones read this, so keep it short;
+- `list`, or "show me everything": run `list` (`list --all` to include jobs finished more than
+  2 days ago) and summarise;
+- `status <id>`: run `status <id>` and summarise.
 
 ## The command
 
@@ -39,7 +43,8 @@ it, refuses a job that would never launch, and writes the file atomically.
 | Command | Does |
 |---|---|
 | `add --prompt "…" --title "…"` | Queue a job. Prints its id. |
-| `list` | Every job, where it is and when |
+| `status` (or `summary`) | The queue at a glance: counts, unfinished jobs most urgent first, done today |
+| `list [--all]` | Every job, where it is and when (`--all`: also those done over 2 days ago) |
 | `status <id>` | One job: allocation, launch, PR, recent history |
 | `validate [<id>…]` | Check job files (all by default) |
 
@@ -88,11 +93,18 @@ Add `--json` to any command for machine-readable output. Exit code 1 means error
 
 ## Checking on jobs
 
+`status` with no id is the short summary: a first line of counts by phase ("2 working · 1 needs
+you · 3 done today", or "Nothing queued or running"), one line per unfinished job (most urgent
+first, with what to do and the PR url when it needs the user), and up to 3 jobs done in the
+last 24 hours. Its `--json` is `{ counts, active, doneRecently, hiddenDone }`; needs-you rows in
+`active` carry `next` and `prUrl`.
+
 `list` shows each job's phase: `needs-allocation`, `saved`, `auto`, `waiting` (on another
 job), `working`, `braked` (paused at the allowance reserve; it resumes by itself), `pr`,
 `needs-you`, `done`, and its most relevant time ("merged 2h ago", "working for 14m", "queued
 3h ago"; in `--json`, `at` in ms and `atKind`: `finished`, `launched` or `queued`). Unfinished
-jobs come first by priority, then finished ones, newest first. `status <id>` adds the branch,
+jobs come first by priority, then finished ones, newest first; jobs finished more than 2 days ago
+are left out (its last line says how many) unless `--all`. `status <id>` adds the branch,
 worktree folder, PR number and recent events, with times. Allowance (the traffic lights) is only shown in Herdr.
 
 ## Don't

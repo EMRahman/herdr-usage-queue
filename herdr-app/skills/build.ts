@@ -10,7 +10,7 @@ export type Agent = "claude" | "codex" | "antigravity";
 export const AGENTS: Agent[] = ["claude", "codex", "antigravity"];
 export const NAMES = ["usage-queue", "uq"] as const;
 
-const ARGUMENT_HINT = "[what to queue | list | status <id>]";
+const ARGUMENT_HINT = "[what to queue | status | list | status <id>]";
 const ALIAS_DESCRIPTION = "Short for usage-queue: queue a job in Herdr's Usage Queue, or list or check queued jobs. Only when the user types /uq or $uq.";
 
 /** The template's frontmatter fields and its body. */
