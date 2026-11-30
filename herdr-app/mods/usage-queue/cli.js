@@ -97,6 +97,20 @@ function waitsOn(from, target, jobs, state) {
   return false;
 }
 
+/** A repo's short name: the repo part of a GitHub PR url when there is one, else the last path
+ *  segment of the job's checkout (~/Code/london-game → london-game). */
+export function repoNameOf(job, pr = null) {
+  const fromUrl = typeof pr?.url === "string" && pr.url.match(/^https?:\/\/[^/]+\/[^/]+\/([^/]+)\/pull\//);
+  if (fromUrl) return fromUrl[1];
+  return basename(String(job.repo ?? "").replace(/[\\/]+$/, "")) || null;
+}
+
+/** The job's launch, if it's for the job as it is now (an edited job's old launch doesn't count). */
+function currentLaunch(job, state) {
+  const s = state.jobs?.[job.id] ?? {};
+  return allocationFor(job, state) && s.launched?.hash === job.hash ? s.launched : null;
+}
+
 /** Where a job is, in the queue's words: { phase, text }. Allowance isn't read here; the sidebar
  *  shows it. phase: needs-allocation | saved | auto | waiting | working | braked | pr | needs-you | done */
 export function statusOf(job, jobs, state) {
@@ -105,15 +119,17 @@ export function statusOf(job, jobs, state) {
   const launched = allocation && s.launched?.hash === job.hash ? s.launched : null;
   if (launched) {
     const w = launched.pr && launched.pr.mode !== "off" ? launched.pr : null;
+    const name = repoNameOf(job, launched.pr);
+    const pr = w ? `${name ?? ""}#${w.number}` : "";
     if (isFinished(s)) {
       if (launched.markedFinishedAt) return { phase: "done", text: "Finished (marked by you)" };
-      return { phase: "done", text: w ? `Merged #${w.number}` : "Done: the agent finished" };
+      return { phase: "done", text: w ? `Merged ${pr}` : "Done: the agent finished" };
     }
     if (launched.braked) return { phase: "braked", text: `Braked: ${launched.braked.reason ?? "allowance at the reserve"}` };
     if (w?.phase === "needs-you" || w?.phase === "closed" || w?.phase === "ended") {
-      return { phase: "needs-you", text: w.phase === "closed" ? `PR #${w.number} closed` : w.phase === "ended" ? "Stopped watching its PR" : `PR #${w.number} needs you` };
+      return { phase: "needs-you", text: w.phase === "closed" ? `PR ${pr} closed` : w.phase === "ended" ? "Stopped watching its PR" : `PR ${pr} needs you` };
     }
-    if (w?.number) return { phase: "pr", text: w.phase === "approved" ? `PR #${w.number} approved: merge it` : `PR #${w.number}${w.rounds ? ` · review round ${w.rounds}` : ""}` };
+    if (w?.number) return { phase: "pr", text: w.phase === "approved" ? `PR ${pr} approved: merge it` : `PR ${pr}${w.rounds ? ` · review round ${w.rounds}` : ""}` };
     if (w?.goneNoted) return { phase: "needs-you", text: "Its agent isn't running and it has no PR: look in its space" };
     return { phase: "working", text: "Working" };
   }
@@ -300,7 +316,7 @@ export function addedText(raw, state) {
 function list(v, base, out) {
   const { state, jobs, problems } = loadAll(base);
   const rows = jobs.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
-    .map((job) => ({ id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo, ...statusOf(job, jobs, state) }));
+    .map((job) => ({ id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo, repoName: repoNameOf(job, currentLaunch(job, state)?.pr), ...statusOf(job, jobs, state) }));
   if (v.json) { out(JSON.stringify({ jobs: rows, problems }, null, 2)); return 0; }
   if (!rows.length && !problems.length) out("No jobs. Add one with: add --prompt \"…\"");
   for (const r of rows) out(`${r.id}\n  ${r.title}\n  ${r.text}`);
@@ -324,7 +340,7 @@ function status(v, ids, base, out) {
   const launched = allocation && s.launched?.hash === job.hash ? s.launched : null;
   const events = history(base, id).slice(-10);
   const result = {
-    id, title: job.title, repo: job.repo, agents: job.agents, priority: job.priority, after: waitFor(job, state) ?? null,
+    id, title: job.title, repo: job.repo, repoName: repoNameOf(job, launched?.pr), agents: job.agents, priority: job.priority, after: waitFor(job, state) ?? null,
     ...statusOf(job, jobs, state),
     allocation: allocation ? { ...allocation.route, auto: Boolean(allocation.auto), pr: allocation.pr ?? job.pr } : null,
     launched: launched ? { at: launched.at, branch: launched.branch, folder: launched.folder, pr: launched.pr ?? null } : null,
@@ -335,7 +351,7 @@ function status(v, ids, base, out) {
   out(`  repo ${job.repo} · ${job.agents.join(", ")} · priority ${job.priority}${result.after ? ` · after ${result.after}` : ""}`);
   if (result.allocation) out(`  allocation: ${result.allocation.agent} · ${result.allocation.model} · ${result.allocation.effort}${result.allocation.auto ? " · Auto" : ""}`);
   if (launched) out(`  launched ${new Date(launched.at).toLocaleString()} on ${launched.branch} in ${tilde(launched.folder ?? "")}`);
-  if (launched?.pr?.number) out(`  PR #${launched.pr.number}${launched.pr.url ? ` ${launched.pr.url}` : ""}`);
+  if (launched?.pr?.number) out(`  PR ${repoNameOf(job, launched.pr) ?? ""}#${launched.pr.number}${launched.pr.url ? ` ${launched.pr.url}` : ""}`);
   if (events.length) out(`  history:\n${events.map((e) => `    ${new Date(e.at).toLocaleString()}  ${e.type}`).join("\n")}`);
   return 0;
 }

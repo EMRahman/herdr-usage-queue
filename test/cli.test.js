@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedText, checkJob, jobFromOptions, run, statusOf } from "../herdr-app/mods/usage-queue/cli.js";
+import { addedText, checkJob, jobFromOptions, repoNameOf, run, statusOf } from "../herdr-app/mods/usage-queue/cli.js";
 import { readJob } from "../herdr-app/mods/usage-queue/queue.js";
 
 const job = (id, extra = {}) => readJob(id, JSON.stringify({ prompt: "Do it", repo: "~/r", ...extra })).job;
@@ -70,12 +70,33 @@ describe("statusOf", () => {
     const launched = (l) => ({ jobs: { a: { approval: { hash: "ha", route }, launched: { hash: "ha", at: 1, ...l } } } });
     expect(statusOf(a, jobs, launched({})).phase).toBe("working");
     expect(statusOf(a, jobs, launched({ braked: { reason: "stale reading" } })).text).toBe("Braked: stale reading");
-    expect(statusOf(a, jobs, launched({ pr: { mode: "review", phase: "in-review", number: 4, rounds: 1 } })).text).toBe("PR #4 · review round 1");
+    expect(statusOf(a, jobs, launched({ pr: { mode: "review", phase: "in-review", number: 4, rounds: 1 } })).text).toBe("PR r#4 · review round 1");
     expect(statusOf(a, jobs, launched({ pr: { mode: "review", phase: "needs-you", number: 4 } })).phase).toBe("needs-you");
-    expect(statusOf(a, jobs, launched({ pr: { mode: "merge", phase: "merged", number: 4 } })).text).toBe("Merged #4");
+    expect(statusOf(a, jobs, launched({ pr: { mode: "merge", phase: "merged", number: 4 } })).text).toBe("Merged r#4");
     expect(statusOf(a, jobs, launched({ finishedAt: 2 })).phase).toBe("done");
     expect(statusOf(a, jobs, launched({ pr: { mode: "merge", phase: "working", number: null, goneNoted: true } })).phase)
       .toBe("needs-you");
+  });
+
+  test("PR numbers name their repo", () => {
+    const launched = (pr) => ({ jobs: { a: { approval: { hash: "ha", route }, launched: { hash: "ha", at: 1, pr } } } });
+    const game = { ...a, repo: "~/Code/london-game/" };
+    expect(statusOf(game, jobs, launched({ mode: "merge", phase: "merged", number: 36 })).text).toBe("Merged london-game#36");
+    expect(statusOf(game, jobs, launched({ mode: "review", phase: "in-review", number: 12, rounds: 2 })).text)
+      .toBe("PR london-game#12 · review round 2");
+    expect(statusOf(game, jobs, launched({ mode: "review", phase: "approved", number: 12 })).text).toBe("PR london-game#12 approved: merge it");
+    expect(statusOf(game, jobs, launched({ mode: "review", phase: "closed", number: 12 })).text).toBe("PR london-game#12 closed");
+    expect(statusOf(game, jobs, launched({ mode: "review", phase: "needs-you", number: 12 })).text).toBe("PR london-game#12 needs you");
+    // The url's repo wins over the checkout's folder name.
+    const viaUrl = launched({ mode: "merge", phase: "merged", number: 7, url: "https://github.com/me/herdr-usage-queue/pull/7" });
+    expect(statusOf({ ...a, repo: "~/Code/uq" }, jobs, viaUrl).text).toBe("Merged herdr-usage-queue#7");
+  });
+
+  test("repoNameOf", () => {
+    expect(repoNameOf({ repo: "~/Code/london-game" })).toBe("london-game");
+    expect(repoNameOf({ repo: "/x/y/" })).toBe("y");
+    expect(repoNameOf({ repo: "~/x" }, { url: "https://github.com/o/real/pull/3" })).toBe("real");
+    expect(repoNameOf({ repo: "~/x" }, { url: null })).toBe("x");
   });
 
   test("an edited job is back in the queue", () => {
@@ -133,8 +154,21 @@ describe("the commands, end to end", () => {
     expect(cli("add", "--prompt", "Then publish", "--repo", repo, "--id", "publish", "--after", "docs").code).toBe(0);
     const { jobs } = JSON.parse(cli("list", "--json").out);
     expect(jobs.map((j) => [j.id, j.phase])).toEqual([["docs", "needs-allocation"], ["publish", "waiting"]]);
+    expect(jobs.map((j) => j.repoName)).toEqual(["repo", "repo"]);
+    expect(jobs[0].repo).toEndWith("/repo");
     const status = JSON.parse(cli("status", "publish", "--json").out);
-    expect(status).toMatchObject({ id: "publish", after: "docs", phase: "waiting", allocation: null, launched: null });
+    expect(status).toMatchObject({ id: "publish", repoName: "repo", after: "docs", phase: "waiting", allocation: null, launched: null });
+  });
+
+  test("list's repoName ignores an edited job's old launch", () => {
+    const state = { jobs: { docs: { approval: { hash: "old", route: {} },
+      launched: { hash: "old", at: 1, pr: { mode: "merge", phase: "merged", number: 3, url: "https://github.com/o/old-repo/pull/3" } } } } };
+    writeFileSync(join(base, "state.json"), JSON.stringify(state));
+    try {
+      const docs = JSON.parse(cli("list", "--json").out).jobs.find((j) => j.id === "docs");
+      expect(docs.repoName).toBe("repo");
+      expect(JSON.parse(cli("status", "docs", "--json").out).repoName).toBe("repo");
+    } finally { rmSync(join(base, "state.json"), { force: true }); }
   });
 
   test("--dry-run checks without writing", () => {
