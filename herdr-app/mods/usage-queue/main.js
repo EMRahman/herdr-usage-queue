@@ -1709,7 +1709,7 @@ export default class UsageQueue extends View {
           .child(chip(t, "edit-job", "Edit job details", false, () => {
             closeOverlay(props().overlay);
             this.openAdd(job.id);
-          }, `Rework the title, prompt, repo, agents and the rest in the add form${allocation ? ". Saving clears this job's allocation and Auto." : "."}`))]),
+          }, `Rework the title, prompt, repo, agents and the rest in the add form${allocation ? ". Saving a change clears this job's allocation and Auto." : "."}`))]),
       ];
     }
     const text = edit.state.value().trim();
@@ -2187,9 +2187,12 @@ export default class UsageQueue extends View {
       cx.notify();
       try {
         // Checked against the file as the form read it, so an edit made elsewhere meanwhile isn't overwritten.
-        await rewriteJob({ ...editing, hash: this.editingHash }, (raw) => applyJobFields(raw, fields()));
-        await record({ type: "edited", job: id });
-        await reloadJobs();
+        // An unchanged form writes the same text back: the hash stays, and so do the allocation and Auto.
+        const hash = await rewriteJob({ ...editing, hash: this.editingHash }, (raw) => applyJobFields(raw, fields()));
+        if (hash !== this.editingHash) {
+          await record({ type: "edited", job: id });
+          await reloadJobs();
+        }
         backToJob();
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -2250,7 +2253,8 @@ export default class UsageQueue extends View {
       .child(h_flex().gap(6).flex_wrap().children(data.catalog.agents.map((a) => {
         const missing = this.installed && !this.installed.has(a.id);
         return chip(t, `agent-${a.id}`, missing ? `${a.name} (not installed)` : a.name, this.agents.has(a.id), (_e, cx) => {
-          if (missing) return;
+          // A job being edited may name one that isn't installed: it can be taken off, not put back.
+          if (missing && !this.agents.has(a.id)) return;
           if (this.agents.has(a.id)) this.agents.delete(a.id); else this.agents.add(a.id);
           this.keepDraft(cx);
           cx.notify();
@@ -2274,7 +2278,7 @@ export default class UsageQueue extends View {
         .child("This job has launched, so it can't be edited now. Use Queue again in its dialog to rework it.")))
       .when(Boolean(this.error), (el) => el.child(div().pt(10).text_size(12).text_color(LIGHT.red).child(this.error)))
       .child(div().pt(10).text_size(11).text_color(t.dim).child(editing
-        ? `Saves over ${editing.id}.json; it keeps its id. ⌘↵ saves.${allocationFor(editing, data.state) ? " Saving clears its allocation and Auto: choose them again after." : ""}`
+        ? `Saves over ${editing.id}.json; it keeps its id. ⌘↵ saves.${allocationFor(editing, data.state) ? " Saving a change clears its allocation and Auto: choose them again after; saving with nothing changed keeps them." : ""}`
         : `Saved as a file in ${paths().jobs}. ⌘↵ adds it. Esc or Close keeps this as a draft.`))
       ))
       .child(h_flex().pt(16).gap(8)
