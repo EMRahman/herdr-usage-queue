@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedText, checkJob, jobFromOptions, listOrder, repoNameOf, run, shorten, statusOf, summarize, summaryLines, timeOf } from "../herdr-app/mods/usage-queue/cli.js";
+import { addedText, allowanceLines, allowanceOf, checkJob, jobFromOptions, listOrder, readCachedReport, repoNameOf, run, shorten, statusOf, summarize, summaryLines, timeOf } from "../herdr-app/mods/usage-queue/cli.js";
+import { mergeCatalog } from "../herdr-app/mods/usage-queue/catalog.js";
 import { readJob } from "../herdr-app/mods/usage-queue/queue.js";
 
 const job = (id, extra = {}) => readJob(id, JSON.stringify({ prompt: "Do it", repo: "~/r", ...extra })).job;
@@ -213,6 +214,96 @@ describe("summarize and summaryLines", () => {
   });
 });
 
+describe("allowance", () => {
+  const H = 3_600_000, NOW = Date.UTC(2026, 10, 30, 12);
+  const at = (ms) => new Date(NOW + ms).toISOString();
+  const catalog = mergeCatalog(null);
+  const REPORT = {
+    claude: { windows: [
+      { label: "5h session", used_percent: 38, resets_at: at(2 * H) },
+      { label: "7d weekly", used_percent: 0, resets_at: at(5 * 24 * H) },
+    ] },
+    codex: { windows: [{ label: "Weekly", used_percent: 88, resets_at: at(53 * H) }] },
+    read_at: { claude: NOW - 60_000, codex: NOW - 60_000 },
+    ttl: { claude: 180_000, codex: 3_600_000 },
+  };
+
+  test("one line per agent: the sidebar's light, the window nearest its reserve, and the brake", () => {
+    const a = allowanceOf(REPORT, catalog, { jobs: {} }, NOW);
+    expect(a.allowanceError).toBeNull();
+    expect(a.allowance.map((x) => x.agent)).toEqual(["claude", "codex"]);
+    expect(a.allowance[0]).toMatchObject({ agent: "claude", light: "green", left: 62, window: "5h session", resetsAt: NOW + 2 * H, reserve: 25, stale: false });
+    expect(allowanceLines(a, false, NOW)).toEqual([
+      "Claude: green (Ready) · 62% left of 5h session, resets in 2h · brake at 25%",
+      "Codex: red (Not yet) · 12% left of Weekly, resets in 2d 5h · brake at 15%",
+    ]);
+  });
+
+  test("uses the reserve saved in Settings, and says when auto launches are paused", () => {
+    const a = allowanceOf(REPORT, catalog, { jobs: {}, reserve: { "5h": 10, weekly: 5 } }, NOW);
+    const lines = allowanceLines(a, true, NOW);
+    expect(lines[1]).toBe("Codex: yellow (Open) · 12% left of Weekly, resets in 2d 5h · brake at 5%");
+    expect(lines.at(-1)).toBe("Auto launches are paused");
+  });
+
+  test("an old cached reading is unknown, not a light", () => {
+    const old = { ...REPORT, read_at: { claude: NOW - 3 * H, codex: NOW - 3 * H } };
+    const a = allowanceOf(old, catalog, { jobs: {} }, NOW);
+    expect(a).toEqual({ allowance: null, allowanceError: "Usage Monitor's reading is 3h old" });
+    expect(allowanceLines(a, false, NOW)).toEqual(["Allowance: unknown (Usage Monitor's reading is 3h old)"]);
+    // Only Claude's is old: Codex still has a light.
+    const mixed = allowanceOf({ ...REPORT, read_at: { claude: NOW - 3 * H, codex: NOW } }, catalog, { jobs: {} }, NOW);
+    expect(allowanceLines(mixed, false, NOW)[0]).toBe("Claude: unknown (reading is 3h old)");
+    expect(mixed.allowance[0]).toMatchObject({ light: null, stale: true });
+  });
+
+  test("an empty report is unknown", () => {
+    expect(allowanceOf({}, catalog, { jobs: {} }, NOW)).toEqual({ allowance: null, allowanceError: "Usage Monitor has no readings yet" });
+  });
+
+  describe("reading the bridge, and the summary", () => {
+    let home;
+    const bridgeDir = () => join(home, "mods", "usage-monitor");
+    const fakeBridge = (code) => { mkdirSync(bridgeDir(), { recursive: true }); writeFileSync(join(bridgeDir(), "bridge.js"), code); };
+    beforeAll(() => { home = mkdtempSync(join(tmpdir(), "uq-allow-")); });
+    afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+    test("no Usage Monitor, a failing bridge, a hung one, and a working one", () => {
+      expect(readCachedReport(home)).toEqual({ error: "Usage Monitor isn't installed" });
+      fakeBridge(`console.error("boom: no cache"); process.exit(1);`);
+      expect(readCachedReport(home)).toEqual({ error: "Usage Monitor's bridge failed: boom: no cache" });
+      fakeBridge(`setTimeout(() => {}, 10_000);`);
+      expect(readCachedReport(home, 300)).toEqual({ error: "Usage Monitor's bridge didn't answer in time" });
+      fakeBridge(`if (!process.argv.includes("--cached")) process.exit(3); console.log(JSON.stringify({ report: ${JSON.stringify(REPORT)} }));`);
+      expect(readCachedReport(home)).toEqual({ report: REPORT });
+    });
+
+    test("status shows allowance after the counts, and in --json", () => {
+      const base = join(home, "usage-queue");
+      mkdirSync(base, { recursive: true });
+      writeFileSync(join(base, "state.json"), JSON.stringify({ jobs: {}, paused: true }));
+      const cli = (readReport, ...argv) => { const lines = []; run(["status", ...argv], { base, out: (l) => lines.push(l), now: NOW, readReport }); return lines; };
+      const seen = [];
+      const ok = (h) => { seen.push(h); return { report: REPORT }; };
+      expect(cli(ok)).toEqual([
+        "Nothing queued or running",
+        "Claude: green (Ready) · 62% left of 5h session, resets in 2h · brake at 25%",
+        "Codex: red (Not yet) · 12% left of Weekly, resets in 2d 5h · brake at 15%",
+        "Auto launches are paused",
+      ]);
+      expect(seen[0]).toBe(home); // the app home, beside usage-queue/
+      const json = JSON.parse(cli(ok, "--json").join("\n"));
+      expect(json.allowance[0]).toMatchObject({ agent: "claude", light: "green", left: 62, window: "5h session", resetsAt: NOW + 2 * H, reserve: 25 });
+      expect(json).toMatchObject({ paused: true });
+      expect("allowanceError" in json).toBe(false);
+      // A reader that throws never fails the command.
+      const lines = [];
+      expect(run(["status", "--json"], { base, out: (l) => lines.push(l), now: NOW, readReport: () => { throw new Error("nope"); } })).toBe(0);
+      expect(JSON.parse(lines.join("\n"))).toMatchObject({ allowance: null, allowanceError: "couldn't read it (nope)" });
+    });
+  });
+});
+
 describe("the commands, end to end", () => {
   let dir, base, repo, worktree;
   const git = (cwd, ...args) => Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -384,11 +475,14 @@ describe("the commands, end to end", () => {
       const lines = a.out.split("\n");
       expect(lines[0]).toStartWith("1 needs you · ");
       expect(lines[0]).toEndWith(" · 1 done today");
-      expect(lines[1]).toBe("- Fix login: PR app#7 needs you · launched 3h ago");
-      expect(lines[2]).toBe("  → Review the PR https://github.com/o/app/pull/7");
+      // No Usage Monitor in this app home: allowance is unknown, and the summary carries on.
+      expect(lines[1]).toBe("Allowance: unknown (Usage Monitor isn't installed)");
+      expect(lines[2]).toBe("- Fix login: PR app#7 needs you · launched 3h ago");
+      expect(lines[3]).toBe("  → Review the PR https://github.com/o/app/pull/7");
       expect(lines.at(-1)).toBe("Done today: Add GPS view (london-game#36, 2h ago)");
       const json = JSON.parse(cli("status", "--json").out);
-      expect(json).toMatchObject({ counts: { "needs-you": 1, done: 1 }, hiddenDone: 0, doneRecently: [{ id: "s-done", pr: "london-game#36" }] });
+      expect(json).toMatchObject({ counts: { "needs-you": 1, done: 1 }, hiddenDone: 0, doneRecently: [{ id: "s-done", pr: "london-game#36" }],
+        allowance: null, allowanceError: "Usage Monitor isn't installed", paused: false });
       expect(json.active[0]).toMatchObject({ id: "s-pr", phase: "needs-you", next: "Review the PR", prUrl: "https://github.com/o/app/pull/7", repoName: "app" });
       expect(JSON.parse(cli("summary", "--json").out)).toEqual(json);
       expect(cli("status", "s-pr").out).toContain("Fix login  (s-pr)");

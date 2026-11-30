@@ -214,6 +214,9 @@ export function judgePool(pool, now = Date.now(), reserve = RESERVE) {
 
 const RANK = { green: 2, yellow: 1, red: 0 };
 
+/** The sidebar's word for each light. */
+export const LIGHT_WORD = { green: "Ready", yellow: "Open", red: "Not yet" };
+
 /** The better of two judgements: greener first, then more urgent, then more headroom. */
 export function better(a, b) {
   if (!a) return b;
