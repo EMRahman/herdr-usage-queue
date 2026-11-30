@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_CATALOG, estimateArgv, launchArgv, mergeCatalog, poolFor, startArgs } from "../herdr-app/mods/usage-queue/catalog.js";
 import { estimatePrompt, parseEstimate } from "../herdr-app/mods/usage-queue/estimate.js";
 import {
-  agentAllocation, agentLights, allocationFor, classify, dueToLaunch, estimatorChoices, holdsSlot, jobText, newestFirst, pinnedRoute, proposeRoute, readJob,
+  agentAllocation, agentLights, allocationFor, applyJobFields, classify, dueToLaunch, estimatorChoices, holdsSlot, jobFields, jobText, newestFirst, pinnedRoute, proposeRoute, readJob,
   routeStatus, STARTING_MS, takenSlots,
 } from "../herdr-app/mods/usage-queue/queue.js";
 
@@ -95,6 +95,30 @@ describe("jobs", () => {
   test("a job file keeps the job it waits for", () => {
     const text = jobText({ title: "Asia", prompt: "Map", repo: "~/Code/app", agents: ["codex"], priority: 2, after: "tunnels-1" });
     expect(readJob("asia", text).job.after).toBe("tunnels-1");
+  });
+
+  test("editing a job rewrites the form's fields and keeps the rest", () => {
+    const raw = { title: "Old", prompt: "Old prompt", repo: "/old", model: { claude: "opus" }, permissions: "plan", after: "x-1",
+      base: { ref: "main" }, where: { worktree: { repo: "/old", branch: "b" } } };
+    const fields = { title: "New", prompt: "New prompt", repo: "~/Code/new", agents: ["codex"], priority: 1, pr: "review" };
+    const { job } = readJob("j", JSON.stringify(applyJobFields(raw, fields)));
+    expect(job).toMatchObject({ title: "New", prompt: "New prompt", repo: "~/Code/new", agents: ["codex"], priority: 1,
+      pr: "review", permissions: "default", after: null, model: { claude: "opus" } });
+    expect(raw.where.worktree.branch).toBe("b");
+    expect(raw).not.toHaveProperty("title");
+    expect(raw).not.toHaveProperty("repo");
+  });
+
+  test("a job's form fields round-trip, a saved allocation's wait and PR mode counting", () => {
+    const text = jobText({ title: "Asia", prompt: "Map", repo: "~/Code/app", agents: ["codex"], priority: 2, pr: "off", permissions: "edit", after: "t-1" });
+    const { job } = readJob("asia", text);
+    job.hash = "h";
+    expect(jobFields(job, { jobs: {} })).toEqual({ title: "Asia", prompt: "Map", repo: "~/Code/app", agents: ["codex"],
+      priority: 2, pr: "off", permissions: "edit", after: "t-1" });
+    const state = { jobs: { asia: { approval: { hash: "h", route: { agent: "codex" }, pr: "merge", after: null } } } };
+    expect(jobFields(job, state)).toMatchObject({ pr: "merge", after: null });
+    expect(readJob("asia", JSON.stringify(applyJobFields(JSON.parse(text), jobFields(job, { jobs: {} })))).job)
+      .toMatchObject({ title: "Asia", permissions: "edit", after: "t-1" });
   });
 
   test("a job without a prompt or repo is an error", () => {

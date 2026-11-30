@@ -51,6 +51,33 @@ export function jobText({ title, prompt, repo, agents, priority, pr = "off", per
   }, null, 2) + "\n";
 }
 
+/** Writes the add form's fields onto an existing job file's object, as jobText would write them,
+ *  keeping fields the form doesn't show (model, effort, base, …). Older spellings of the same
+ *  fields (title, repo) go, so they can't shadow the new values. */
+export function applyJobFields(raw, { title, prompt, repo, agents, priority, pr = "off", permissions = "default", after = null }) {
+  delete raw.title;
+  delete raw.repo;
+  raw.about = title;
+  raw.prompt = prompt;
+  raw.where = { ...(raw.where ?? {}), worktree: { ...(raw.where?.worktree ?? {}), repo } };
+  raw.agents = agents;
+  raw.priority = priority;
+  raw.pr = pr;
+  if (permissions !== "default") raw.permissions = permissions; else delete raw.permissions;
+  if (after) raw.after = after; else delete raw.after;
+  return raw;
+}
+
+/** The add form's fields for an existing job, as it would launch now: a saved allocation's
+ *  wait and PR mode count over the file's. */
+export function jobFields(job, state) {
+  const allocation = allocationFor(job, state);
+  return {
+    title: job.title, prompt: job.prompt, repo: job.repo, agents: [...job.agents], priority: job.priority,
+    pr: allocation?.pr ?? job.pr, permissions: job.permissions, after: waitFor(job, state) ?? null,
+  };
+}
+
 /** A file name for a new job: its title as a slug plus the time. */
 export function jobId(title, now = Date.now()) {
   const slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "job";
