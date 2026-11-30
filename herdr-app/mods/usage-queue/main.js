@@ -3,7 +3,7 @@
 // Three views of one mod:
 // - the sidebar block (no props): launch queue and recent launches, with a light per agent;
 // - the job dialog ({ dialog: "job", id }): set or estimate the allocation and launch;
-// - the add dialog ({ dialog: "add" }): a new job file;
+// - the add dialog ({ dialog: "add" }): a new job file; with { edit: id }, a queued job's details;
 // - the dependency map ({ dialog: "map" }): every job, each beside the one it waits for.
 //
 // Data lives at module scope, shared by every copy; a change bumps a shared revision so every
@@ -25,8 +25,8 @@ import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.
 import { buildEstimatePrompt, jobTask, launchJob, runEstimate } from "./launch.js";
 import { MAX_ROUNDS, reviewStep, roundMessage, sendArgs } from "./review.js";
 import {
-  agentAllocation, agentLights, allocationFor, blockedBy, brakeSteps, canBrake, canWaitFor, classify, dueToLaunch, estimatorChoices,
-  finishedAt, holdsSlot, isFinished, jobId, newestFirst, jobText, PARALLEL, parallelOf, pinnedRoute, proposeRoute, routeOptions,
+  agentAllocation, agentLights, allocationFor, applyJobFields, blockedBy, brakeSteps, canBrake, canWaitFor, classify, dueToLaunch, estimatorChoices,
+  finishedAt, holdsSlot, isFinished, jobFields, jobId, newestFirst, jobText, PARALLEL, parallelOf, pinnedRoute, proposeRoute, routeOptions,
   routeStatus, settlingPools, slotOf, takenSlots, waitFor,
 } from "./queue.js";
 import { activeRepos, mainCheckout } from "./repos.js";
@@ -1146,7 +1146,7 @@ export default class UsageQueue extends View {
   async close() {
     if (this.worker) workers--;
     // The add form's last keystrokes may not be on disk yet.
-    if (this.adding && draft !== undefined) await saveDraft(draft);
+    if (this.adding && !this.editing && draft !== undefined) await saveDraft(draft);
   }
 
   // ---------- Sidebar ----------
@@ -1175,8 +1175,9 @@ export default class UsageQueue extends View {
     openOverlay({ mod: ID, kind: "dialog", width: 520, height: 0.8, props: { dialog: "settings" } });
   }
 
-  openAdd() {
-    openOverlay({ mod: ID, kind: "dialog", width: 560, height: 0.85, props: { dialog: "add" } });
+  /** The add form; with `edit`, the form for that queued job, filled in from its file. */
+  openAdd(edit = null) {
+    openOverlay({ mod: ID, kind: "dialog", width: 560, height: 0.85, props: edit ? { dialog: "add", edit } : { dialog: "add" } });
   }
 
   /** One light per coding agent, each its logo beside a dot, with the pause switch (when there
@@ -1698,13 +1699,17 @@ export default class UsageQueue extends View {
     if (!edit) {
       return [
         scrollText(t, "prompt", job.prompt, { maxH: 150, size: 12, color: t.foreground }).mt(10),
-        ...(launched || started(job) ? [] : [h_flex().pt(6).child(chip(t, "edit-prompt", "Edit prompt", false, (_e, cx) => {
+        ...(launched || started(job) ? [] : [h_flex().pt(6).gap(6).child(chip(t, "edit-prompt", "Edit prompt", false, (_e, cx) => {
           const state = TextareaState.new({ value: job.prompt, rows: 7 });
           state.on("change", (_e, cx) => cx.notify());
           this.promptEdit = { state, saving: false, error: null };
           state.focus();
           cx.notify();
-        }, allocation ? "Saving an edit clears this job's allocation and Auto." : null))]),
+        }, allocation ? "Saving an edit clears this job's allocation and Auto." : null))
+          .child(chip(t, "edit-job", "Edit job details", false, () => {
+            closeOverlay(props().overlay);
+            this.openAdd(job.id);
+          }, `Rework the title, prompt, repo, agents and the rest in the add form${allocation ? ". Saving clears this job's allocation and Auto." : "."}`))]),
       ];
     }
     const text = edit.state.value().trim();
@@ -1957,6 +1962,9 @@ export default class UsageQueue extends View {
   initAdd(cx) {
     loadIfNeeded(cx);
     this.adding = true;
+    // Editing a queued job: the form starts from its file, and the add form's draft is left alone.
+    this.editing = props()?.edit ?? null;
+    this.editingHash = null;
     this.draftSeq = 0;
     this.titleSeq = 0;
     this.titleStatus = null;
@@ -1981,18 +1989,26 @@ export default class UsageQueue extends View {
     const f = focused();
     this.focusedRepo = (f?.pane && panes().find((pn) => pn.pane === f.pane)?.cwd) || "";
     this.repos = null;
-    this.applyDraft(draft);
+    if (this.editing) this.applyJob(jobById(this.editing));
+    else this.applyDraft(draft);
     cx.spawn(async (cx) => {
       this.repos = await repoChoices(this.focusedRepo);
       // The focused pane's folder becomes its repo's main checkout, or nothing outside a repo.
-      if (this.repo === this.focusedRepo) this.repo = this.repos.find((r) => r.folders.includes(this.repo))?.path ?? "";
+      if (!this.editing && this.repo === this.focusedRepo) this.repo = this.repos.find((r) => r.folders.includes(this.repo))?.path ?? "";
       cx.notify();
     });
     this.installed = null;
     this.error = "";
     if (checking()) return;
     // Opened before the sidebar read the draft: read it now, unless typing has begun.
-    if (draft === undefined) {
+    if (this.editing && !this.editingHash) {
+      // Opened before the jobs were read: fill the form once they are.
+      cx.spawn(async (cx) => {
+        if (!data.loaded) await reloadJobs();
+        if (!this.editingHash && !this.title.value() && !this.prompt.value()) this.applyJob(jobById(this.editing));
+        cx.notify();
+      });
+    } else if (!this.editing && draft === undefined) {
       cx.spawn(async (cx) => {
         const saved = await loadDraft();
         if (draft === undefined) draft = saved;
@@ -2008,8 +2024,11 @@ export default class UsageQueue extends View {
         this.installed = new Set(data.catalog.agents
           .filter((a) => known.some((k) => k.installed && k.run?.[0] === a.run[0]))
           .map((a) => a.id));
-        for (const id of [...this.agents]) if (!this.installed.has(id)) this.agents.delete(id);
-        if (!this.agents.size && this.installed.size) this.agents.add([...this.installed][0]);
+        // A job being edited keeps the agents its file names, installed or not.
+        if (!this.editing) {
+          for (const id of [...this.agents]) if (!this.installed.has(id)) this.agents.delete(id);
+          if (!this.agents.size && this.installed.size) this.agents.add([...this.installed][0]);
+        }
       } catch {}
       cx.notify();
     });
@@ -2029,6 +2048,13 @@ export default class UsageQueue extends View {
     this.titleStatus = null;
     this.setTitle(d?.title ?? "");
     this.prompt.set_value(d?.prompt ?? "");
+  }
+
+  /** Fills the form from a queued job; its title counts as typed, so no suggestion replaces it. */
+  applyJob(job) {
+    if (!job) return;
+    this.editingHash = job.hash;
+    this.applyDraft({ ...jobFields(job, data.state), titleManual: true });
   }
 
   /** Sets the title field without counting it as typed by hand. */
@@ -2090,7 +2116,7 @@ export default class UsageQueue extends View {
 
   /** Remembers the form now and writes it to disk shortly after typing stops. */
   keepDraft(cx) {
-    if (!this.agents) return;
+    if (!this.agents || this.editing) return;
     const d = {
       title: this.title.value(), titleManual: this.titleManual, prompt: this.prompt.value(), repo: this.repo,
       agents: [...this.agents], priority: this.priority, pr: this.prMode, permissions: this.permissions, after: this.afterId, at: Date.now(),
@@ -2113,9 +2139,25 @@ export default class UsageQueue extends View {
     const p = props();
     const title = this.title.value().trim();
     const prompt = this.prompt.value().trim();
-    const can = Boolean(title && prompt && this.repo && this.agents.size);
-    // Any job not finished yet; a new job has nothing waiting on it, so there's no loop.
-    const waitOptions = data.jobs.filter((j) => !isFinished(jobState(j.id)));
+    const editing = this.editing ? jobById(this.editing) : null;
+    if (this.editing && !editing && data.loaded) {
+      return v_flex().size_full().p(18).bg(t.popover).gap(8).text_color(t.foreground)
+        .child(div().text_size(14).child("This job is gone."))
+        .child(h_flex().child(div().flex_1()).child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
+    }
+    // Once it has launched (or is launching), the job is what ran: it can't be reworked.
+    const launchedNow = editing && (running.launches.has(editing.id)
+      || Boolean(allocationFor(editing, data.state) && currentVersion(editing, jobState(editing.id).launched)));
+    const can = Boolean(title && prompt && this.repo && this.agents.size) && !launchedNow && !this.saving
+      && (!this.editing || Boolean(editing));
+    // Any job not finished yet; a new job has nothing waiting on it, so there's no loop. An
+    // edited job can't wait for itself or for a job that waits on it.
+    const waitOptions = editing ? canWaitFor(editing, data.jobs, data.state) : data.jobs.filter((j) => !isFinished(jobState(j.id)));
+    // An edited job keeps what it waits for even when that isn't offered (a finished or missing job).
+    const original = editing ? jobFields(editing, data.state).after : null;
+    if (original && !waitOptions.some((j) => j.id === original)) {
+      waitOptions.push(jobById(original) ?? { id: original, title: `${original} (not in the queue)` });
+    }
     const afterId = waitOptions.some((j) => j.id === this.afterId) ? this.afterId : null;
     const label = (text) => div().pt(14).pb(6).text_size(11.5).text_color(t.dim).child(text);
     const status = this.titleStatus;
@@ -2124,14 +2166,46 @@ export default class UsageQueue extends View {
       : status?.error ? `· couldn't suggest one, so type it: ${status.error}`
       : status?.by && title ? `· suggested by ${status.by}, edit to override`
       : prompt.length < TITLE_MIN_PROMPT && !title ? "· suggested once you've written the prompt" : "";
-    const save = (cx) => cx.spawn(async () => {
+    const backToJob = () => {
+      closeOverlay(p.overlay);
+      this.openJob(this.editing);
+    };
+    const fields = () => ({
+      title, prompt, repo: this.repo, agents: [...this.agents], priority: this.priority,
+      pr: this.prMode, permissions: this.permissions, after: afterId,
+    });
+    const saveEdit = async (cx) => {
+      // Held like an allocation change, so no launch (Auto included) starts while the file is rewritten.
+      const id = editing.id;
+      if (running.launches.has(id) || running.allocations.has(id) || running.deletions.has(id)) {
+        this.error = "The job is busy; try again in a moment.";
+        return cx.notify();
+      }
+      running.allocations.add(id);
+      this.saving = true;
+      this.error = "";
+      cx.notify();
+      try {
+        // Checked against the file as the form read it, so an edit made elsewhere meanwhile isn't overwritten.
+        await rewriteJob({ ...editing, hash: this.editingHash }, (raw) => applyJobFields(raw, fields()));
+        await record({ type: "edited", job: id });
+        await reloadJobs();
+        backToJob();
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      } finally {
+        running.allocations.delete(id);
+        this.saving = false;
+        changed();
+      }
+      cx.notify();
+    };
+    const save = (cx) => cx.spawn(async (cx) => {
       if (!can) return;
+      if (editing) return saveEdit(cx);
       try {
         const id = jobId(title);
-        await writeNewJob(id, jobText({
-          title, prompt, repo: this.repo, agents: [...this.agents], priority: this.priority,
-          pr: this.prMode, permissions: this.permissions, after: afterId,
-        }));
+        await writeNewJob(id, jobText(fields()));
         await record({ type: "added", job: id });
         draft = null;
         this.draftSeq++;
@@ -2149,7 +2223,7 @@ export default class UsageQueue extends View {
       .on_key_down((e, cx) => {
         if (e.keystroke === "cmd-enter" || e.keystroke === "ctrl-enter") { save(cx); cx.stop_propagation(); }
       })
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child(title || prompt ? "Add a job · draft" : "Add a job"))
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child(editing ? `Edit job · ${editing.id}` : title || prompt ? "Add a job · draft" : "Add a job"))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(v_flex().id("add-body").flex_1().min_h(0).pr(8).overflow_y_scrollbar().child(v_flex().flex_none().w_full()
       .child(label("Prompt"))
@@ -2196,15 +2270,20 @@ export default class UsageQueue extends View {
       .when(waitOptions.length > 0, (el) => el
         .child(label("Wait for (launches only once that job is finished; newest first, oldest last)"))
         .child(waitChips(t, afterId, waitOptions, (id, cx) => { this.afterId = id; this.keepDraft(cx); cx.notify(); })))
+      .when(Boolean(launchedNow), (el) => el.child(div().pt(10).text_size(12).text_color(LIGHT.yellow)
+        .child("This job has launched, so it can't be edited now. Use Queue again in its dialog to rework it.")))
       .when(Boolean(this.error), (el) => el.child(div().pt(10).text_size(12).text_color(LIGHT.red).child(this.error)))
-      .child(div().pt(10).text_size(11).text_color(t.dim)
-        .child(`Saved as a file in ${paths().jobs}. ⌘↵ adds it. Esc or Close keeps this as a draft.`))
+      .child(div().pt(10).text_size(11).text_color(t.dim).child(editing
+        ? `Saves over ${editing.id}.json; it keeps its id. ⌘↵ saves.${allocationFor(editing, data.state) ? " Saving clears its allocation and Auto: choose them again after." : ""}`
+        : `Saved as a file in ${paths().jobs}. ⌘↵ adds it. Esc or Close keeps this as a draft.`))
       ))
       .child(h_flex().pt(16).gap(8)
-        .when(Boolean(title || prompt), (el) => el.child(button(t, "clear", "Clear", "secondary", (_e, cx) => this.clearDraft(cx))))
+        .when(!editing && Boolean(title || prompt), (el) => el.child(button(t, "clear", "Clear", "secondary", (_e, cx) => this.clearDraft(cx))))
         .child(div().flex_1())
-        .child(button(t, "cancel", "Close", "secondary", () => closeOverlay(p.overlay)))
-        .child(button(t, "save", "Add to queue", "primary", (_e, cx) => save(cx), !can)));
+        .child(editing
+          ? button(t, "cancel", "Back to job", "secondary", backToJob)
+          : button(t, "cancel", "Close", "secondary", () => closeOverlay(p.overlay)))
+        .child(button(t, "save", editing ? (this.saving ? "Saving…" : "Save changes") : "Add to queue", "primary", (_e, cx) => save(cx), !can)));
   }
 
   render() {

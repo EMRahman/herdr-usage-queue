@@ -80,7 +80,10 @@ See [DESIGN.md](DESIGN.md) for the design and what's still to come.
    one has cleared. Click a card to open its job.
 
 To change a job's prompt before it launches, click **Edit prompt** under it in the job's dialog,
-then **Save prompt**. That rewrites the job file. Editing a job file, there or by hand, resets its
+then **Save prompt**. To rework more than the prompt, click **Edit job details**: the add form
+opens filled in with the job's title, prompt, repository, agents, priority, permissions, PR mode
+and wait, and **Save changes** writes them back to the same job file (**Back to job** returns
+without saving). Both rewrite the job file. Editing a job file, either way or by hand, resets its
 allocation and Auto setting. Its queue row shows **Needs allocation**.
 
 ## Settings
