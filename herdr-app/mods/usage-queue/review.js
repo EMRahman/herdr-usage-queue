@@ -77,9 +77,16 @@ export function reviewStep(pr, watch, me, agentIdle, braked = false) {
   return { action: agentIdle ? "address" : "wait", items };
 }
 
-const clip = (text, n) => {
+/** A comment's body without HTML comments or priority badges, cut to `n` UTF-16 units. The cut
+ *  never splits a surrogate pair: a lone high surrogate isn't valid UTF-8, and `hc` (Rust)
+ *  refuses the whole argument ("invalid utf-8 sequence"). */
+export const clip = (text, n) => {
   const t = String(text).replace(/<!--[\s\S]*?-->/g, "").replace(/\*\*<sub>.*?<\/sub>\*\*/g, "").trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
+  if (t.length <= n) return t;
+  let cut = t.slice(0, n);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut}…`;
 };
 
 /** The message that hands a review round to the agent. */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  approvedAt, newFeedback, prInstructions, prModeOf, readPR, reviewStep, roundMessage, sendArgs,
+  approvedAt, clip, newFeedback, prInstructions, prModeOf, readPR, reviewStep, roundMessage, sendArgs,
 } from "../herdr-app/mods/usage-queue/review.js";
 
 const ME = "EMRahman";
@@ -104,6 +104,42 @@ describe("messages", () => {
     expect(prModeOf({})).toBe("off");
     expect(prModeOf({ pr: "merge" })).toBe("merge");
     expect(prModeOf({ pr: "yes" })).toBe("off");
+  });
+});
+
+const lone = (s) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+describe("clip", () => {
+  test("short text is left whole, long text is cut with an ellipsis", () => {
+    expect(clip("hello", 10)).toBe("hello");
+    expect(clip("abcdefghij", 4)).toBe("abcd…");
+  });
+
+  test("a cut that would land inside an emoji drops the half emoji", () => {
+    expect(clip("ab👎cd", 3)).toBe("ab…");
+    expect(clip("ab👎cd", 4)).toBe("ab👎…");
+    expect(clip("ab👎cd", 2)).toBe("ab…");
+  });
+
+  test("Codex's 'React with 👍 / 👎' footer cut at 700 stays valid UTF-8", () => {
+    const tail = "Useful? React with 👍 / 👎.";
+    const body = "x".repeat(700 - tail.indexOf("👎") - 1) + tail;
+    expect(body.charCodeAt(699)).toBe(0xd83d);
+    const out = clip(body, 700);
+    expect(lone(out)).toBe(false);
+    expect(out.endsWith("👍 / …")).toBe(true);
+    expect(Buffer.from(out, "utf8").toString("utf8")).toBe(out);
+  });
+
+  test("no cut point ever leaves a lone surrogate", () => {
+    const s = "a👍b😀😀c🎉".repeat(3);
+    for (let n = 0; n <= s.length; n++) expect(lone(clip(s, n))).toBe(false);
+  });
+
+  test("roundMessage clips long emoji-laden bodies safely", () => {
+    const body = "x".repeat(699) + "👎 trailing";
+    const m = roundMessage({ round: 1, number: 7, url: "u", branch: "b", items: [{ user: "u", body }], mode: "merge" });
+    expect(lone(m)).toBe(false);
   });
 });
 
