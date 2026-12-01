@@ -1,0 +1,26 @@
+import { expect, mock, test } from "bun:test";
+
+let calls = [];
+let response;
+mock.module("herdr", () => ({ exec: async (_cmd, args) => {
+  calls.push(args);
+  return response(args);
+} }));
+const { fetchPR, prHead, prState } = await import("../herdr-app/mods/usage-queue/github.js");
+const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+const fail = { code: 1, stdout: "", stderr: "authentication failed" };
+
+test("REST fallback preserves merged state and head, and fetches review comments", async () => {
+  calls = [];
+  response = (args) => args[0] === "pr" ? fail : args[1].includes("?per_page") ? ok([]) :
+    ok({ state: "closed", merged_at: "2026-01-01T00:00:00Z", html_url: "https://example.com/pr/1", head: { sha: "abc" } });
+  expect(await prHead("/repo", 1)).toEqual({ state: "MERGED", url: "https://example.com/pr/1", headRefOid: "abc" });
+  expect(await prState("/repo", 1)).toBe("MERGED");
+  expect((await fetchPR("/repo", 1)).state).toBe("MERGED");
+  expect(calls.some((args) => args[1] === "repos/{owner}/{repo}/pulls/1")).toBe(true);
+});
+
+test("reports both errors if REST also fails", async () => {
+  response = () => fail;
+  await expect(prState("/repo", 1)).rejects.toThrow("REST fallback");
+});

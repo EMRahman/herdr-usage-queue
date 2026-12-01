@@ -14,6 +14,24 @@ async function json(cwd, args) {
   return JSON.parse(r.out || "null");
 }
 
+// GraphQL can fail even when REST authentication works. Preserve GitHub's merged
+// state explicitly: REST reports merged pull requests as closed.
+function restView(pr) {
+  return { state: pr.merged_at ? "MERGED" : pr.state.toUpperCase(), url: pr.html_url, headRefOid: pr.head?.sha };
+}
+
+async function viewPR(cwd, number, fields) {
+  try {
+    return await json(cwd, ["pr", "view", String(number), "--json", fields]);
+  } catch (primary) {
+    try {
+      return restView(await json(cwd, ["api", `repos/{owner}/{repo}/pulls/${number}`]));
+    } catch (fallback) {
+      throw new Error(`${primary.message}; REST fallback: ${fallback.message}`);
+    }
+  }
+}
+
 let login = null;
 
 /** Your GitHub login: the agent posts as you, so your comments aren't review feedback. */
@@ -32,7 +50,7 @@ export async function findPR(cwd, branch) {
 export async function fetchPR(cwd, number) {
   const api = (path) => json(cwd, ["api", `repos/{owner}/{repo}/${path}?per_page=100`]);
   const [view, reactions, issueComments, reviews, inline] = await Promise.all([
-    json(cwd, ["pr", "view", String(number), "--json", "state,url"]),
+    viewPR(cwd, number, "state,url"),
     api(`issues/${number}/reactions`),
     api(`issues/${number}/comments`),
     api(`pulls/${number}/reviews`),
@@ -43,12 +61,12 @@ export async function fetchPR(cwd, number) {
 
 /** Just the PR's state: "OPEN", "MERGED" or "CLOSED". */
 export async function prState(cwd, number) {
-  return (await json(cwd, ["pr", "view", String(number), "--json", "state"]))?.state ?? "OPEN";
+  return (await viewPR(cwd, number, "state"))?.state ?? "OPEN";
 }
 
 /** The PR's state and head commit: { state, headRefOid }. */
 export async function prHead(cwd, number) {
-  return (await json(cwd, ["pr", "view", String(number), "--json", "state,headRefOid"])) ?? {};
+  return (await viewPR(cwd, number, "state,headRefOid")) ?? {};
 }
 
 /** Your hourly limits now: { rest, graphql }, each { limit, remaining, used, reset (s) }. Asking
