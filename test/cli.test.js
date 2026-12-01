@@ -255,6 +255,13 @@ describe("allowance", () => {
     expect(lines.at(-1)).toBe("Auto launches are paused");
   });
 
+  test("uses the saved minimum headroom for the status light", () => {
+    const report = { ...REPORT, codex: { windows: [{ label: "Weekly", used_percent: 91, resets_at: at(53 * H) }] } };
+    const state = { jobs: {}, reserve: { weekly: 5 } };
+    expect(allowanceOf(report, catalog, state, NOW).allowance[1].light).toBe("red");
+    expect(allowanceOf(report, catalog, { ...state, minHeadroom: 2 }, NOW).allowance[1].light).toBe("yellow");
+  });
+
   test("an old cached reading is unknown, not a light", () => {
     const old = { ...REPORT, read_at: { claude: NOW - 3 * H, codex: NOW - 3 * H } };
     const a = allowanceOf(old, catalog, { jobs: {} }, NOW);

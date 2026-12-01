@@ -166,7 +166,8 @@ by a daemon.
 headroom = min over the pool's windows w of (w.leftPct − reserve[w.kind])
 ```
 
-A pool is **open** when headroom is above the job's expected cost, and **closed** otherwise.
+A pool is **open** when headroom is positive and at least the configured minimum (5 points by
+default); otherwise it is **closed**. The minimum can be 0, 2, 5 or 10 points.
 
 ### 2. Waste: should it spend here?
 
@@ -214,7 +215,8 @@ more, and comes after v1.
 - **Pause switch** stops every dispatch; jobs just stay queued.
 - **Settings** (the gear in the panel): Pause, slots, whether agents may allocate the jobs
   they queue (`state.agentAllocate`, default off), the 5h and weekly reserves
-  (`state.reserve`), and the timings in `timing.js` (`state.timing`: how often allowance and
+  (`state.reserve`), minimum launch headroom (`state.minHeadroom`, default 5 points), and the
+  timings in `timing.js` (`state.timing`: how often allowance and
   PRs are checked, the settle time, and how long quiet jobs, stopped PRs and cleanups are
   kept at), saved in `state.json`. The other reserves keep their defaults.
 
@@ -234,8 +236,8 @@ cross the reserve before the queue sees it.
 **When it brakes.** On each reading (every 60 s), for the job's pool:
 
 - **At the reserve:** headroom (the tightest window's `leftPct` minus its reserve) is 0 or less.
-  Launches need 5 points of headroom (`MIN_JOB_COST`), so a job that starts near the line
-  isn't braked at once.
+  Launches need the configured minimum headroom (default 5 points); the brake remains at the
+  reserve even when the minimum changes.
 - **Stale or missing reading:** the queue can't confirm that the reserve is safe. It checks in
   with Usage Monitor while it has scheduled jobs or jobs to watch or resume.
 - Not when you said **Let it finish** for that job (below).
@@ -507,7 +509,8 @@ for: finished jobs at the bottom, then working, then waiting, latest on top.
   - **Green (Ready)**: allowance would reset unused.
   - **Yellow (Open)**: above the reserve, but nothing is going to waste. Launching spends
     allowance you might want later.
-  - **Red (Not yet)**: at or below the reserve.
+  - **Red (Not yet)**: at or below the reserve, below the minimum launch headroom, or the
+    reading is stale or missing.
 
   An agent with several pools (two Claude accounts, Antigravity's model groups) shows its best
   light and expands into one light per pool. Hovering shows headroom, waste and next reset.

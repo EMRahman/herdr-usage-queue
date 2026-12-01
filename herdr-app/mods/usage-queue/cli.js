@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { agentOf, DEFAULT_CATALOG, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
 import { agentLights, allocationFor, blockedBy, finishedAt, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
-import { judgeAll, LIGHT_WORD, poolsFromReport, reserveOf } from "./rule.js";
+import { judgeAll, LIGHT_WORD, minHeadroomOf, poolsFromReport, reserveOf } from "./rule.js";
 import { ago, duration } from "./time.js";
 
 // --- Pure: checking a job file, and saying where a job is ---
@@ -262,7 +262,7 @@ export function allowanceOf(report, catalog, state, now = Date.now()) {
   const pools = poolsFromReport(report);
   if (!pools.length) return { allowance: null, allowanceError: "Usage Monitor has no readings yet" };
   const reserve = reserveOf(state);
-  const judged = judgeAll(pools, now, reserve);
+  const judged = judgeAll(pools, now, reserve, minHeadroomOf(state));
   const lights = agentLights(catalog, pools, judged);
   if (!lights.length) return { allowance: null, allowanceError: "Usage Monitor has no reading for a coding agent" };
   const reserveFor = (w) => reserve[w.kind] ?? reserve.other;

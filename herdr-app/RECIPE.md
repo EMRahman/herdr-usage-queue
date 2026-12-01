@@ -54,7 +54,7 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   sections of 24px chips, each with a `dim` line on what it does: **Auto launches** (On /
   Paused, the same switch as "Pause auto"), **How many Auto jobs run at once** (One per agent /
   One per model), **Reserve** (5-hour: 10–50%, weekly: 5–35%; saved as `"reserve"` in
-  `state.json`, and the lights and brake use it at once), **Timing** (each setting from
+  `state.json`, and the lights and brake use it at once; minimum room above reserve: 0, 2, 5 or 10 points, default 5, saved as `"minHeadroom"`), **Timing** (each setting from
   `timing.js`: its label in `muted`, chips of its choices, its explanation in `dim`; saved as
   `"timing"` in `state.json`, used from the next check), **GitHub** (`budget.js`: what's
   watched now, its calls an hour and the share of your limit, the same with every queued PR job
@@ -89,12 +89,12 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   Monitor, or none of its views open) it runs Usage Monitor's `bridge.js --cached` (Bun)
   instead.
   - **Red (Not yet)**: any window at or below its reserve (5h: 25%, weekly: 15%, daily: 15%,
-    monthly: 10%), less than 5 points above it, or a reading older than twice the provider's
+    monthly: 10%), less than the configured minimum headroom above it (default 5 points), or a reading older than twice the provider's
     refresh interval plus 5 minutes.
   - **Green (Ready)**: the smallest "spare" across windows that run on a clock (% left minus
     % of time left) is 20 or more, or the binding reset is under an hour away and 5 or more
     would be lost.
-  - **Yellow (Open)**: anything else above the reserve.
+  - **Yellow (Open)**: sufficient room above the reserve, without projected waste.
 
   While any job is on Auto it checks in every minute as a consumer
   (`shared("usage-monitor.consumers")["usage-queue"]`), so Usage Monitor keeps reading while
