@@ -99,7 +99,7 @@ Add `--json` to any command for machine-readable output. Exit code 1 means error
 you · 3 done today", or "Nothing queued or running"), then allowance, one line per agent as
 Herdr's sidebar lights judge it ("Claude: green (Ready) · 62% left of 5h session, resets in 2h ·
 brake at 25%"; green: allowance would go unused, so worth running; yellow: room above the
-reserve; red: at the reserve, nothing launches and running jobs brake), "Auto launches are
+reserve; red: at or below the reserve, below the configured minimum launch headroom, or the reading is stale or missing; running jobs brake at the reserve), "Auto launches are
 paused" when they are, then one line per unfinished job (most urgent first, with what to do and
 the PR url when it needs the user), and up to 3 jobs done in the last 24 hours. Allowance comes
 from Usage Monitor's cached reading; when that's missing or old it says "Allowance: unknown (…)",

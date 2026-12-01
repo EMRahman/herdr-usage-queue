@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  checkIn, CONTRACT_FRESH_MS, contractUsable, DAY, HOUR, judgeAll, judgePool, poolsFromContract, poolsFromReport, RESERVE, reserveOf,
+  checkIn, CONTRACT_FRESH_MS, contractUsable, DAY, HOUR, judgeAll, judgePool, minHeadroomOf, poolsFromContract, poolsFromReport, RESERVE, reserveOf,
   windowKind,
 } from "../herdr-app/mods/usage-queue/rule.js";
 
@@ -137,6 +137,22 @@ describe("judgePool", () => {
     expect(j.changesAt).toBe(NOW + 2 * HOUR);
   });
 
+  test("minimum headroom controls launchability and explains a shortfall", () => {
+    const reserve = { ...RESERVE, weekly: 5 };
+    const weekly = pool([{ ...w("weekly", 9, 2 * DAY + 10 * HOUR, 7 * DAY), label: "7d weekly" }]);
+    const defaultVerdict = judgePool(weekly, NOW, reserve);
+    expect(defaultVerdict.light).toBe("red");
+    expect(defaultVerdict.reason).toBe("7d weekly: 9% left, reserve 5%, needs 5 points above it · resets in 2d 10h");
+    for (const minimum of [0, 2]) expect(judgePool(weekly, NOW, reserve, minimum).light).toBe("yellow");
+    expect(judgeAll([weekly], NOW, reserve, 10).p.light).toBe("red");
+    expect(judgePool(pool([w("weekly", 15, 2 * DAY, 7 * DAY)]), NOW, reserve, 10).light).toBe("yellow");
+    for (const left of [5, 4]) {
+      const verdict = judgePool(pool([w("weekly", left, 2 * DAY, 7 * DAY)]), NOW, reserve, 0);
+      expect(verdict.light).toBe("red");
+      expect(verdict.reason).toBe(`weekly: ${left}% left, reserve 5% · resets in 2d`);
+    }
+  });
+
   test("red when the reading is stale", () => {
     const j = judgePool(pool([w("5h", 90, 2 * HOUR, 5 * HOUR)], { readAt: NOW - 2 * HOUR }), NOW);
     expect(j.light).toBe("red");
@@ -237,5 +253,13 @@ describe("reserveOf", () => {
 
   test("ignores figures out of range, of other kinds, or not numbers", () => {
     expect(reserveOf({ reserve: { "5h": 95, weekly: "5", daily: 1 } })).toEqual(RESERVE);
+  });
+});
+
+describe("minHeadroomOf", () => {
+  test("uses valid saved numbers and defaults missing or invalid values", () => {
+    for (const value of [0, 2, 5, 10, 90]) expect(minHeadroomOf({ minHeadroom: value })).toBe(value);
+    for (const value of [undefined, null, -1, 91, "2", NaN, Infinity]) expect(minHeadroomOf({ minHeadroom: value })).toBe(5);
+    expect(minHeadroomOf()).toBe(5);
   });
 });

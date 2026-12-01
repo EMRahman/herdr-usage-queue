@@ -14,6 +14,14 @@ export const MARGIN = 20;
 export const RUN_BEFORE_MS = HOUR;
 /** What a job is assumed to cost, in points, before there is any history. */
 export const MIN_JOB_COST = 5;
+/** Minimum launch headroom, in points; 0 still keeps the reserve itself closed. */
+export const MIN_HEADROOM = 5;
+export const MIN_HEADROOM_CHOICES = [0, 2, 5, 10];
+
+export function minHeadroomOf(state) {
+  const value = state?.minHeadroom;
+  return Number.isFinite(value) && value >= 0 && value <= 90 ? value : MIN_HEADROOM;
+}
 /** Allowance the queue never spends, per window kind: your interactive work keeps priority. */
 export const RESERVE = { "5h": 25, weekly: 15, daily: 15, monthly: 10, other: 15 };
 
@@ -160,12 +168,12 @@ export function checkIn(consumers, id, wanted, now = Date.now()) {
 /**
  * One pool's verdict.
  * light: "green" (allowance would reset unused: worth running), "yellow" (above the reserve,
- * nothing going to waste), "red" (at or below the reserve, stale or unknown).
+ * nothing going to waste), "red" (below the minimum headroom, at or below the reserve, stale or unknown).
  * headroom: points above the reserve on the tightest window. waste: points projected to reset
  * unused (the smallest spare across timed windows). urgency: waste per hour until the binding
  * reset. reason: one line for people. changesAt: when a red light can next change (ms), or null.
  */
-export function judgePool(pool, now = Date.now(), reserve = RESERVE) {
+export function judgePool(pool, now = Date.now(), reserve = RESERVE, minHeadroom = MIN_HEADROOM) {
   const base = { id: pool.id, readAt: Number.isFinite(pool.readAt) ? pool.readAt : null, headroom: 0, waste: 0, urgency: 0, binding: null, changesAt: null };
   if (!pool.windows?.length) return { ...base, light: "red", reading: "missing", reason: "No allowance reading" };
   if (!Number.isFinite(pool.readAt)) return { ...base, light: "red", reading: "stale", reason: "Reading age unknown" };
@@ -180,12 +188,13 @@ export function judgePool(pool, now = Date.now(), reserve = RESERVE) {
     if (!tight || room < tight.room) tight = { w, room };
   }
   const headroom = tight.room;
-  if (headroom < MIN_JOB_COST) {
+  if (headroom <= 0 || headroom < minHeadroom) {
     const r = reserve[tight.w.kind] ?? reserve.other;
+    const needed = headroom > 0 ? `, needs ${minHeadroom} points above it` : "";
     const until = tight.w.resetsAt && tight.w.resetsAt > now ? ` · resets in ${duration(tight.w.resetsAt - now)}` : "";
     return {
       ...base, headroom, light: "red", changesAt: tight.w.resetsAt,
-      reason: `${tight.w.label}: ${Math.round(tight.w.leftPct)}% left, reserve ${r}%${until}`,
+      reason: `${tight.w.label}: ${Math.round(tight.w.leftPct)}% left, reserve ${r}%${needed}${until}`,
     };
   }
 
@@ -226,6 +235,6 @@ export function better(a, b) {
 }
 
 /** Judgements for every pool, by id. */
-export function judgeAll(pools, now = Date.now(), reserve = RESERVE) {
-  return Object.fromEntries(pools.map((p) => [p.id, judgePool(p, now, reserve)]));
+export function judgeAll(pools, now = Date.now(), reserve = RESERVE, minHeadroom = MIN_HEADROOM) {
+  return Object.fromEntries(pools.map((p) => [p.id, judgePool(p, now, reserve, minHeadroom)]));
 }

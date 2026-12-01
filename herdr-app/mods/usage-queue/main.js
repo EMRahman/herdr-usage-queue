@@ -30,7 +30,7 @@ import {
   routeStatus, settlingPools, slotOf, takenSlots, waitFor,
 } from "./queue.js";
 import { activeRepos, mainCheckout } from "./repos.js";
-import { judgeAll, LIGHT_WORD, RESERVE, RESERVE_CHOICES, reserveOf } from "./rule.js";
+import { judgeAll, LIGHT_WORD, MIN_HEADROOM, MIN_HEADROOM_CHOICES, minHeadroomOf, RESERVE, RESERVE_CHOICES, reserveOf } from "./rule.js";
 import { suggestTitle, titleChoices } from "./title.js";
 import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
@@ -149,7 +149,7 @@ async function refreshReadings() {
   } finally {
     reading = false;
   }
-  data.judged = judgeAll(data.pools, Date.now(), reserveOf(data.state));
+  data.judged = judgeAll(data.pools, Date.now(), reserveOf(data.state), minHeadroomOf(data.state));
   changed();
 }
 
@@ -895,8 +895,15 @@ async function setAgentAllocate(on) {
 
 async function setReserve(kind, pct) {
   data.state = await updateState((s) => { s.reserve = { ...(s.reserve ?? {}), [kind]: pct }; });
-  data.judged = judgeAll(data.pools, Date.now(), reserveOf(data.state));
+  data.judged = judgeAll(data.pools, Date.now(), reserveOf(data.state), minHeadroomOf(data.state));
   await record({ type: "reserve", kind, pct });
+  changed();
+}
+
+async function setMinHeadroom(points) {
+  data.state = await updateState((s) => { s.minHeadroom = points; });
+  data.judged = judgeAll(data.pools, Date.now(), reserveOf(data.state), minHeadroomOf(data.state));
+  await record({ type: "min-headroom", points });
   changed();
 }
 
@@ -1529,6 +1536,12 @@ export default class UsageQueue extends View {
       reserveRow("5h", "5-hour window"),
       reserveRow("weekly", "Weekly window"),
       note("Allowance the queue never spends, so your own work keeps priority. At or below it the light is red: nothing launches, and running jobs are braked. Lower is more aggressive."),
+
+      div().pt(10).text_size(12).text_color(t.muted).child("Minimum room above reserve"),
+      h_flex().pt(4).gap(6).items_center().flex_wrap().children(MIN_HEADROOM_CHOICES.map((points) =>
+        chip(t, `min-headroom-${points}`, `${points} points`, minHeadroomOf(data.state) === points,
+          set(() => setMinHeadroom(points)), points === MIN_HEADROOM ? "The default" : null))),
+      note("Auto launches only when every window has at least this many points above its reserve. 0 launches right up to the reserve; running jobs still brake at it."),
 
       this.section(t, "Timing"),
       ...Object.entries(TIMING).flatMap(([key, { label, text, def, choices }]) => [
