@@ -526,8 +526,7 @@ under **Waiting for another job**. A row shows **Needs allocation** or launch co
 saved allocation. The job dialog shows manual size choices and an optional estimate.
 **Launched** appears below the queue with recent launches and PR statuses. The **dependency
 map** (an icon in the header) opens a dialog that draws every job, each beside the job it waits
-for: finished jobs at the bottom, then working, then waiting, latest on top. Cards shrink in
-steps (roomy, compact, dense) to fit every job in the space the dialog has before it scrolls. Dragging a waiting
+for: finished jobs at the bottom, then working, then waiting, latest on top. Dragging a waiting
 job onto another job makes it wait for that one (onto a job that waits for it, the two swap
 places in the chain); dropping it on the dashed **Remove dependency** box that appears at the top of the map while dragging
 makes it wait for nothing.

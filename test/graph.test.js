@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dependencyMap, fitMap, mapDrop, mapGeometry, MAP_DENSITIES } from "../herdr-app/mods/usage-queue/graph.js";
+import { dependencyMap, mapDrop } from "../herdr-app/mods/usage-queue/graph.js";
 
 const route = { agent: "claude", model: "sonnet", effort: "medium" };
 const job = (id, priority = 2, after = null) => ({ id, title: id.toUpperCase(), hash: id, priority, createdAt: priority, after });
@@ -113,41 +113,5 @@ describe("dragging a job on the map", () => {
   test("refused: a finished job, or a job that has launched", () => {
     expect(mapDrop(byId("d"), "m", jobs, state).refused).toMatch(/M is finished/);
     expect(mapDrop(byId("w"), "d", jobs, state).refused).toMatch(/W has launched/);
-  });
-});
-
-describe("fitting the map to its room", () => {
-  // Two chains of three, side by side, and a solo job: 3 columns, 3 rows.
-  const jobs = [job("a"), job("b", 2, "a"), job("c", 2, "b"), job("d"), job("e", 2, "d"), job("f", 2, "e"), job("g")];
-  const map = dependencyMap(jobs, { jobs: {} });
-  const size = (name) => {
-    const { width, height } = mapGeometry(map, MAP_DENSITIES.find((d) => d.name === name));
-    return { width, height };
-  };
-
-  test("roomy when it fits, or before the room is measured", () => {
-    expect(fitMap(map, size("roomy")).name).toBe("roomy");
-    expect(fitMap(map, { width: 4000, height: 4000 }).name).toBe("roomy");
-    expect(fitMap(map, null).name).toBe("roomy");
-    expect(fitMap(map, { width: 0, height: 0 }).name).toBe("roomy");
-  });
-
-  test("tighter steps as the room shrinks, in either direction", () => {
-    const roomy = size("roomy");
-    expect(fitMap(map, { width: roomy.width - 1, height: roomy.height }).name).toBe("compact");
-    expect(fitMap(map, { width: roomy.width, height: roomy.height - 1 }).name).toBe("compact");
-    expect(fitMap(map, size("dense")).name).toBe("dense");
-  });
-
-  test("densest when nothing fits: it shows the most", () => {
-    expect(fitMap(map, { width: 100, height: 100 }).name).toBe("dense");
-  });
-
-  test("each step is smaller than the one before", () => {
-    const sizes = MAP_DENSITIES.map((d) => mapGeometry(map, d));
-    for (let i = 1; i < sizes.length; i++) {
-      expect(sizes[i].width).toBeLessThan(sizes[i - 1].width);
-      expect(sizes[i].height).toBeLessThan(sizes[i - 1].height);
-    }
   });
 });

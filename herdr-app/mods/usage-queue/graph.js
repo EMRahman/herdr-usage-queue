@@ -149,33 +149,3 @@ export function mapDrop(job, targetId, jobs, state) {
   const handOn = current && !isFinished(state.jobs?.[current]) && !state.deleted?.[current] ? current : null;
   return { after: targetId, moved: { job: next, after: handOn } };
 }
-
-/**
- * Card size, spacing and text for the map, px, roomiest first. The map uses the roomiest that
- * fits the room it has, so a bigger queue shows more jobs at once before it has to scroll.
- * `w`/`h` a card, `colGap`/`rowGap` between cards, `pad` around the map, `gutter` the band names'
- * column, `title`/`status` a card's two lines of text.
- */
-export const MAP_DENSITIES = [
-  { name: "roomy", w: 210, h: 48, colGap: 20, rowGap: 36, pad: 16, gutter: 104, title: 12.5, status: 11 },
-  { name: "compact", w: 172, h: 42, colGap: 14, rowGap: 28, pad: 12, gutter: 88, title: 12, status: 10.5 },
-  { name: "dense", w: 140, h: 36, colGap: 10, rowGap: 22, pad: 10, gutter: 72, title: 11.5, status: 10 },
-];
-
-/** Where a map's rows and columns go at a density, and its size. Rows count up from the bottom:
- *  finished jobs low, jobs furthest from running on top. */
-export function mapGeometry(map, d = MAP_DENSITIES[0]) {
-  const x = (col) => d.gutter + d.pad + col * (d.w + d.colGap);
-  const y = (row) => d.pad + (map.rows - 1 - row) * (d.h + d.rowGap);
-  return { x, y, width: x(map.cols) - d.colGap + d.pad, height: y(-1) - d.rowGap + d.pad };
-}
-
-/** The roomiest density at which the whole map fits `room` ({ width, height }, px); when none
- *  does, the densest, which shows the most of it. Without a room (not measured yet), the roomiest. */
-export function fitMap(map, room) {
-  if (!room?.width || !room?.height) return MAP_DENSITIES[0];
-  return MAP_DENSITIES.find((d) => {
-    const { width, height } = mapGeometry(map, d);
-    return width <= room.width && height <= room.height;
-  }) ?? MAP_DENSITIES[MAP_DENSITIES.length - 1];
-}

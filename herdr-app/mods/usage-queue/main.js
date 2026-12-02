@@ -12,7 +12,7 @@
 
 import * as fs from "fs/promises";
 import { Background, PathBuilder, View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, ScrollHandle, Scrollbar, TextareaState, Textarea, TextView } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Scrollbar, TextareaState, Textarea, TextView } from "gpui-base";
 import {
   agents, checking, closeOverlay, exec, focused, knownAgents, notify, openOverlay, panes, pickFolder, props, run,
   setShared, settings, shared, spaces, terminals, theme, watchFolder,
@@ -20,7 +20,7 @@ import {
 import { agentOf, estimatorEffort, launchArgv, mergeCatalog, modelOf, PERMISSION_PROFILES, startArgs } from "./catalog.js";
 import { cleanUpMerged, cleanupEntry } from "./cleanup.js";
 import { SIZES, SIZE_TEXT } from "./estimate.js";
-import { dependencyMap, fitMap, mapDrop, mapGeometry } from "./graph.js";
+import { dependencyMap, mapDrop } from "./graph.js";
 import { fetchPR, findPR, mergePR, myLogin, prHead, prState, rateLimit } from "./github.js";
 import { problemsOf, stoppedReason } from "./problems.js";
 import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.js";
@@ -1163,6 +1163,9 @@ const routeText = (route) => {
 
 // --- The dependency map ---
 
+/** Card size and spacing, px. */
+const MAP = { w: 210, h: 48, colGap: 20, rowGap: 36, pad: 16, gutter: 104 };
+
 const MAP_STAGES = {
   working: { word: "Working", color: (t) => t.working, tip: "Launched: its agent is at work or its PR is open." },
   waiting: { word: "Waiting", color: (t) => t.dim, tip: "Not launched yet: needs allocation, allowance, or the job it waits for." },
@@ -1183,17 +1186,12 @@ const MAP_DRAG_PX = 4;
 /** The app's zoom: event positions are in window px, the map's in its own. */
 const uiZoom = () => Number(settings()?.zoom) || 1;
 
-/** The most of the window the map dialog takes, and the room that leaves the map itself (px). */
-const MAP_SHARE = 0.9;
-function mapWindowRoom() {
-  try {
-    const view = globalThis.window?.viewport_size?.();
-    const zoom = uiZoom();
-    if (view?.width && view?.height) {
-      return { width: (view.width / zoom) * MAP_SHARE - MAP_DIALOG.w, height: (view.height / zoom) * MAP_SHARE - MAP_DIALOG.h };
-    }
-  } catch { /* no window size */ }
-  return null;
+/** Where the map's rows and columns go, and its size. Rows count up from the bottom: finished
+ *  jobs low, jobs furthest from running on top. */
+function mapGeometry(map) {
+  const x = (col) => MAP.gutter + MAP.pad + col * (MAP.w + MAP.colGap);
+  const y = (row) => MAP.pad + (map.rows - 1 - row) * (MAP.h + MAP.rowGap);
+  return { x, y, width: x(map.cols) - MAP.colGap + MAP.pad, height: y(-1) - MAP.rowGap + MAP.pad };
 }
 
 /** A map card's second line: where the job is, and in what colour. */
@@ -1235,11 +1233,7 @@ export default class UsageQueue extends View {
     const p = props() ?? {};
     if (p.dialog === "add") return this.initAdd(cx);
     if (p.dialog === "job") return this.initJob(cx);
-    if (p.dialog === "map") {
-      // Says how much room the map has, once laid out: see fitMap.
-      this.mapScroll = ScrollHandle.new();
-      return loadIfNeeded(cx);
-    }
+    if (p.dialog === "map") return loadIfNeeded(cx);
     if (p.dialog === "settings") return this.initSettings(cx);
 
     if (checking()) return;
@@ -1285,7 +1279,6 @@ export default class UsageQueue extends View {
 
   async close() {
     if (this.worker) workers--;
-    this.mapScroll?.release();
     // The add form's last keystrokes may not be on disk yet.
     if (this.adding && !this.editing && draft !== undefined) await saveDraft(draft);
   }
@@ -1297,17 +1290,18 @@ export default class UsageQueue extends View {
     openOverlay({ mod: ID, kind: "dialog", width: 580, height: 0.85, props: { dialog: "job", id } });
   }
 
-  /** The map dialog, centered: as big as the map needs at the roomiest density that fits 90% of
-   *  the window (see fitMap), and no bigger than that 90%. */
+  /** The map dialog, as big as the map needs (at most 90% of the window), centered. */
   openMap() {
-    const map = dependencyMap(data.jobs, data.state);
-    const room = mapWindowRoom();
-    const { width, height } = mapGeometry(map, fitMap(map, room));
+    const { width, height } = mapGeometry(dependencyMap(data.jobs, data.state));
     let w = Math.max(MAP_DIALOG.minW, width + MAP_DIALOG.w), h = Math.max(MAP_DIALOG.minH, height + MAP_DIALOG.h);
-    if (room) {
-      w = Math.min(w, room.width + MAP_DIALOG.w);
-      h = Math.min(h, room.height + MAP_DIALOG.h);
-    }
+    try {
+      const view = globalThis.window?.viewport_size?.();
+      const zoom = uiZoom();
+      if (view?.width && view?.height) {
+        w = Math.min(w, (view.width / zoom) * 0.9);
+        h = Math.min(h, (view.height / zoom) * 0.9);
+      }
+    } catch { /* no window size: the dialog's own scrollbars cope */ }
     openOverlay({ mod: ID, kind: "dialog", width: Math.round(w), height: Math.round(h), props: { dialog: "map" } });
   }
 
@@ -1496,18 +1490,18 @@ export default class UsageQueue extends View {
    *  A waiting job's card can be dragged onto another job (see renderMap). `look`: `ghost` for
    *  the copy that follows the pointer, `faded` for the card being dragged and jobs it can't
    *  wait for, `target` for the job it would wait for if dropped now. */
-  mapNode(t, node, x, y, look, M) {
+  mapNode(t, node, x, y, look = {}) {
     const { job, stage } = node;
     const { text, color } = mapStatus(t, node);
     const movable = stage === "waiting";
-    const card = h_flex().id(`${look.ghost ? "map-ghost" : "map"}-${job.id}`).absolute().left(x).top(y).w(M.w).h(M.h)
+    const card = h_flex().id(`${look.ghost ? "map-ghost" : "map"}-${job.id}`).absolute().left(x).top(y).w(MAP.w).h(MAP.h)
       .rounded(8).border_1().overflow_hidden()
       .border_color(look.ghost || look.target ? t.accent : stage === "working" ? t.working : t.border)
       .bg(look.target ? t.selected : t.background)
       .child(div().w(3).h_full().flex_none().bg(MAP_STAGES[stage].color(t)))
       .child(v_flex().flex_1().min_w(0).px(10).gap(2).justify_center()
-        .child(div().min_w(0).truncate().text_size(M.title).text_color(stage === "done" ? t.muted : t.foreground).child(job.title))
-        .child(div().min_w(0).truncate().text_size(M.status).text_color(color).child(text)));
+        .child(div().min_w(0).truncate().text_size(12.5).text_color(stage === "done" ? t.muted : t.foreground).child(job.title))
+        .child(div().min_w(0).truncate().text_size(11).text_color(color).child(text)));
     if (look.ghost) return card.opacity(0.92).shadow_lg();
     return card.when(look.faded, (el) => el.opacity(0.35))
       .cursor_pointer().hover((s) => s.bg(look.target ? t.selected : t.hover))
@@ -1516,7 +1510,7 @@ export default class UsageQueue extends View {
       .on_click(() => { if (!this.mapDragged()) this.openJob(job.id); })
       .when(movable, (el) => el.on_mouse_down("left", (e) => {
         const zoom = uiZoom();
-        const grab = e.local_position ? { x: e.local_position.x / zoom, y: e.local_position.y / zoom } : { x: M.w / 2, y: M.h / 2 };
+        const grab = e.local_position ? { x: e.local_position.x / zoom, y: e.local_position.y / zoom } : { x: MAP.w / 2, y: MAP.h / 2 };
         this.drag = { id: job.id, start: e.position, grab, at: null, moved: false };
       }));
   }
@@ -1530,7 +1524,7 @@ export default class UsageQueue extends View {
    *  waits for (b), with the head at b: from the bottom of one down to the top of the other.
    *  Kinds: "open" dashed while the job waited for is unfinished, "met" solid green once it is,
    *  "preview" the wait a drop would set. */
-  mapEdges(t, edges, M) {
+  mapEdges(t, edges) {
     const paint = globalThis.window?.paint_path;
     if (typeof paint !== "function" || typeof PathBuilder?.stroke !== "function" || !edges.length) return [];
     const els = [];
@@ -1541,11 +1535,11 @@ export default class UsageQueue extends View {
       if (kind !== "met") line = line.dash_array([4, 3]);
       let heads = PathBuilder.fill();
       for (const { a, b } of own) {
-        const x1 = a.x + M.w / 2, x2 = b.x + M.w / 2;
+        const x1 = a.x + MAP.w / 2, x2 = b.x + MAP.w / 2;
         // Normally the job waited for is lower down; a dependency set after launch can point up.
         const down = b.y > a.y;
-        const y1 = down ? a.y + M.h : a.y, tip = down ? b.y : b.y + M.h;
-        const y2 = down ? tip - 7 : tip + 7, bend = (down ? 1 : -1) * M.rowGap / 2;
+        const y1 = down ? a.y + MAP.h : a.y, tip = down ? b.y : b.y + MAP.h;
+        const y2 = down ? tip - 7 : tip + 7, bend = (down ? 1 : -1) * MAP.rowGap / 2;
         line = line.move_to(x1, y1).cubic_bezier_to(x2, y2, x1, y1 + bend, x2, y2 - bend);
         heads = heads.add_polygon([[x2, tip], [x2 - 4, y2], [x2 + 4, y2]], true);
       }
@@ -1582,13 +1576,11 @@ export default class UsageQueue extends View {
   renderMap(t) {
     const p = props();
     const map = dependencyMap(data.jobs, data.state);
-    // Cards as roomy as the room allows: as measured once laid out, else as the window suggests.
-    const M = fitMap(map, this.mapRoom ?? mapWindowRoom());
-    const { x, y, width, height } = mapGeometry(map, M);
+    const { x, y, width, height } = mapGeometry(map);
     const spotOf = new Map(map.nodes.map((n) => [n.job.id, { x: x(n.col), y: y(n.row) }]));
     const hit = (at) => map.nodes.find((n) => {
       const s = spotOf.get(n.job.id);
-      return at.x >= s.x && at.x <= s.x + M.w && at.y >= s.y && at.y <= s.y + M.h;
+      return at.x >= s.x && at.x <= s.x + MAP.w && at.y >= s.y && at.y <= s.y + MAP.h;
     });
     const inside = (at) => at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height;
 
@@ -1603,8 +1595,8 @@ export default class UsageQueue extends View {
       ? new Set(map.nodes.filter((n) => mapDrop(dragged.job, n.job.id, data.jobs, data.state)?.refused).map((n) => n.job.id))
       : null;
     const ghost = dragged && {
-      x: Math.max(0, Math.min(width - M.w, d.at.x - d.grab.x)),
-      y: Math.max(0, Math.min(height - M.h, d.at.y - d.grab.y)),
+      x: Math.max(0, Math.min(width - MAP.w, d.at.x - d.grab.x)),
+      y: Math.max(0, Math.min(height - MAP.h, d.at.y - d.grab.y)),
     };
 
     // The legend and the Remove dependency box take turns in the map area's top strip, of fixed
@@ -1618,12 +1610,12 @@ export default class UsageQueue extends View {
     const bands = map.bands.flatMap((b, i) => {
       const top = y(b.to);
       const s = MAP_STAGES[b.stage];
-      const els = [v_flex().id(`band-${b.stage}`).absolute().left(M.pad).top(top).w(M.gutter - 8).h(M.h).justify_center()
+      const els = [v_flex().id(`band-${b.stage}`).absolute().left(MAP.pad).top(top).w(MAP.gutter - 8).h(MAP.h).justify_center()
         .tooltip(s.tip)
-        .child(div().text_size(M.title - 1).font_medium().text_color(s.color(t)).child(s.word))
-        .when(b.stage === "waiting" && b.to > b.from && M.gutter >= 100, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("later ↑ · sooner ↓")))];
+        .child(div().text_size(11.5).font_medium().text_color(s.color(t)).child(s.word))
+        .when(b.stage === "waiting" && b.to > b.from, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("later ↑ · sooner ↓")))];
       if (i < map.bands.length - 1) {
-        els.push(div().absolute().left(M.pad).top(top - M.rowGap / 2).w(width - M.pad * 2).h(1).bg(t.border));
+        els.push(div().absolute().left(MAP.pad).top(top - MAP.rowGap / 2).w(width - MAP.pad * 2).h(1).bg(t.border));
       }
       return els;
     });
@@ -1642,13 +1634,13 @@ export default class UsageQueue extends View {
     const canvas = map.nodes.length
       ? div().id("map-canvas").relative().flex_none().w(width).h(height)
         .children(bands)
-        .children(this.mapEdges(t, edges, M))
+        .children(this.mapEdges(t, edges))
         .children(map.nodes.map((n) => this.mapNode(t, n, x(n.col), y(n.row), !dragged ? {} : {
           faded: n === dragged || refused.has(n.job.id),
           target: changing && verdict.after === n.job.id,
-        }, M)))
-        .children(this.mapEdges(t, preview, M))
-        .when(dragged, (el) => el.child(this.mapNode(t, dragged, ghost.x, ghost.y, { ghost: true }, M)))
+        })))
+        .children(this.mapEdges(t, preview))
+        .when(dragged, (el) => el.child(this.mapNode(t, dragged, ghost.x, ghost.y, { ghost: true })))
         .on_window_mouse_move((e, cx) => {
           const drag = this.drag;
           if (!drag) return;
@@ -1672,7 +1664,7 @@ export default class UsageQueue extends View {
           if (target !== undefined) this.dropOnMap(cx, drag, target);
           cx.notify();
         })
-      : div().p(M.pad).text_size(12).text_color(t.dim).child(data.loaded ? "No jobs yet. Click + to add one." : "Loading…");
+      : div().p(MAP.pad).text_size(12).text_color(t.dim).child(data.loaded ? "No jobs yet. Click + to add one." : "Loading…");
 
     // The line under the title: how to use the map, or what a drop would do now.
     const title = dragged?.job.title;
@@ -1698,25 +1690,10 @@ export default class UsageQueue extends View {
         .child(div().flex_none().h(MAP_TOOL_ROW).pt(8).px(8)
           .child(dragged ? this.removeDependencyBox(t, dragged.job, waits, over === null) : legend))
         .child(div().id("map-scroll-y").flex_1().min_h(0).overflow_y_scrollbar()
-          .when(this.mapScroll, (el) => el.track_scroll(this.mapScroll).on_size_change((size, cx) => this.measureMap(size, cx)))
           .child(div().id("map-scroll-x").w_full().overflow_x_scrollbar().child(canvas))))
       .child(h_flex().pt(12).items_center()
         .child(div().flex_1())
         .child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
-  }
-
-  /** Keeps the room the map has (its scroll area's size, px) for fitMap, redrawing when it
-   *  changes: the dialog opening, or the window resizing. The scroll handle's size is in the
-   *  map's own px; the event's, in window px, is the fallback before the handle has one. */
-  measureMap(size, cx) {
-    const view = this.mapScroll?.viewport_size?.();
-    const zoom = uiZoom();
-    const room = view?.width && view?.height ? { width: view.width, height: view.height }
-      : { width: size.width / zoom, height: size.height / zoom };
-    const old = this.mapRoom;
-    if (old && Math.abs(old.width - room.width) < 1 && Math.abs(old.height - room.height) < 1) return;
-    this.mapRoom = room;
-    cx.notify();
   }
 
   /** While a job is dragged on the map: a dashed box to drop it on so it waits for nothing.
