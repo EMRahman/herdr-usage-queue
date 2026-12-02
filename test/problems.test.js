@@ -174,6 +174,8 @@ describe("warnings", () => {
     const log = readFileSync(store.logPath("envj"), "utf8");
     expect(log).toContain("RECOVERED");
     expect(log).not.toContain("plainsecret77");
+    expect(JSON.stringify(events().filter((e) => e.job === "envj"))).not.toContain("plainsecret77");
+    expect(JSON.stringify((await store.loadState()).jobs.envj)).not.toContain("plainsecret77");
   });
 
   test("a queue-wide problem has no job or log", async () => {

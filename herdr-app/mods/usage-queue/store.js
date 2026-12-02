@@ -14,7 +14,7 @@ import { createHash } from "crypto";
 import { appHome, exec, home, readTextFile, setShared, shared, writeTextFile } from "herdr";
 import { mergeCatalog } from "./catalog.js";
 import { expiredLogs } from "./cleanup.js";
-import { clear, envSecrets, logEntry, problemEvent, raise } from "./problems.js";
+import { clear, envSecrets, logEntry, problemEvent, raise, redact } from "./problems.js";
 import { finishedAt, readJob } from "./queue.js";
 import { checkIn, CONSUMERS_KEY, contractUsable, poolsFromContract, poolsFromReport, WINDOWS_KEY } from "./rule.js";
 import { day } from "./time.js";
@@ -261,8 +261,11 @@ async function gitState(cwd) {
  * job's log; repeats only bump count and lastAt in state.json. `fatal` makes it an `error`:
  * this step failed for good. Resolves with the new state.
  */
-export async function reportProblem(id, p, { fatal = false } = {}) {
+export async function reportProblem(id, raw, { fatal = false } = {}) {
   const now = Date.now();
+  const secrets = envSecrets(globalThis.process?.env);
+  // Redacted before it's kept anywhere: state.json, history and the log all show this message.
+  const p = { ...raw, message: redact(raw.message, secrets) };
   const cwdExists = p.cwd ? await fs.exists(p.cwd) : null;
   const full = { ...p, cwdExists };
   let outcome = null;
@@ -276,11 +279,11 @@ export async function reportProblem(id, p, { fatal = false } = {}) {
   });
   if (!outcome) return state;
   if (outcome.first) {
-    await record({ ...problemEvent(fatal ? "error" : "warning", id, full, outcome.entry.count) });
+    await record({ ...problemEvent(fatal ? "error" : "warning", id, full, outcome.entry.count, secrets) });
   }
   if (id && (outcome.first || outcome.changed)) {
     const git = await gitState(p.cwd);
-    await appendLog(id, logEntry(fatal ? "error" : "warning", now, { ...full, git }, envSecrets(globalThis.process?.env)));
+    await appendLog(id, logEntry(fatal ? "error" : "warning", now, { ...full, git }, secrets));
   }
   return state;
 }

@@ -74,10 +74,10 @@ export function problemsOf(entry, finished = false) {
 // --- History events ---
 
 /** The history event for a problem: `warning`, or `error` (fatal) with `fatal: true`. */
-export function problemEvent(level, job, p, count = 1) {
+export function problemEvent(level, job, p, count = 1, secrets = []) {
   const e = {
-    type: level, job, code: p.code, message: redact(p.message), where: p.where ?? null, cwd: p.cwd ?? null,
-    cwdExists: p.cwdExists ?? null, stderr: tailLines(redact(p.stderr), 5), count,
+    type: level, job, code: p.code, message: redact(p.message, secrets), where: p.where ?? null, cwd: p.cwd ?? null,
+    cwdExists: p.cwdExists ?? null, stderr: tailLines(redact(p.stderr, secrets), 5), count,
   };
   if (level === "error") e.fatal = true;
   return e;
