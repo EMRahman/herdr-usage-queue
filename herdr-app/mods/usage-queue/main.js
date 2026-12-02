@@ -1042,7 +1042,7 @@ function chip(t, id, text, selected, action, tooltip = null) {
 function scrollText(t, id, text, { maxH, size, color }) {
   return div().relative().rounded(8).border_1().border_color(t.border).bg(t.background)
     .child(div().id(id).max_h(maxH).overflow_y_scroll()
-      .child(div().flex_none().p(10).text_size(size).text_color(color).child(text)))
+      .child(div().flex_none().p(10).text_size(size).text_color(color).child(selectable(`${id}-sel`, text))))
     .child(Scrollbar.vertical(id).absolute().inset_0());
 }
 
@@ -1662,7 +1662,7 @@ export default class UsageQueue extends View {
         : launched?.pr && launched.pr.mode !== "off" ? "Finished once its PR is merged." : "Finished once its agent has worked and stopped.";
     return [h_flex().pt(10).gap(8).items_center()
       .child(div().flex_1().text_size(11.5).text_color(finished ? LIGHT.green : t.dim)
-        .child(`${text}${waiting.length ? ` Waiting on it: ${waiting.map((j) => j.title).join(", ")}.` : ""}`))
+        .child(selectable("finished-note", `${text}${waiting.length ? ` Waiting on it: ${waiting.map((j) => j.title).join(", ")}.` : ""}`)))
       .when(marked || !finished, (el) => el.child(chip(t, "mark-finished", marked ? "Unmark finished" : "Mark finished", marked,
         (_e, cx) => cx.spawn(async () => { await markFinished(job, !marked); cx.notify(); }),
         marked ? "Jobs waiting on it wait again (unless they've launched)." : "Jobs waiting on it can launch now. Its PR, if any, is still watched.")))];
@@ -1679,7 +1679,7 @@ export default class UsageQueue extends View {
     const key = (c) => `${c.agent.id}/${c.model.id}`;
     const picked = choices.find((c) => key(c) === this.estimator && c.usable) ?? suggested;
     const els = [div().pt(6).pb(6).text_size(12).text_color(t.muted)
-      .child("The estimate uses allowance to suggest a size, model and effort.")];
+      .child(selectable("estimate-intro", "The estimate uses allowance to suggest a size, model and effort."))];
     els.push(v_flex().gap(2).children(choices.map((c) => {
       const selected = picked && key(c) === key(picked);
       const j = c.judgement ?? { light: "red", reason: "No allowance reading" };
@@ -1691,7 +1691,7 @@ export default class UsageQueue extends View {
         .on_click((_e, cx) => { if (c.usable) { this.estimator = key(c); cx.notify(); } })
         .child(dot(j.light))
         .child(div().text_size(12.5).text_color(t.foreground).child(`${c.agent.name} · ${c.model.label}`))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(j.reason))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(selectable(`est-reason-${key(c)}`, j.reason)))
         .when(suggested && key(c) === key(suggested), (el) => el.child(div().text_size(11).text_color(LIGHT.green).child("Suggested")));
     })));
     const busy = run && !run.failed;
@@ -1806,10 +1806,10 @@ export default class UsageQueue extends View {
         .on_click((_e, cx) => { if (!selected) { this.route = { ...r }; cx.notify(); } })
         .child(h_flex().gap(8).items_center()
           .child(dot(j.light))
-          .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(routeText(selected ? route : r)))
+          .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(selectable(`route-name-${r.agent}`, routeText(selected ? route : r))))
           .when(estimate?.recommended === r.agent, (el) => el.child(div().text_size(11).text_color(t.muted).child("recommended"))))
-        .when(Boolean(r.why), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(r.why)))
-        .child(div().text_size(11.5).text_color(t.dim).child(`${LIGHT_WORD[j.light]}: ${j.reason}`));
+        .when(Boolean(r.why), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(selectable(`route-why-${r.agent}`, r.why))))
+        .child(div().text_size(11.5).text_color(t.dim).child(selectable(`route-status-${r.agent}`, `${LIGHT_WORD[j.light]}: ${j.reason}`)));
     })));
     const agent = agentOf(data.catalog, route?.agent);
     if (agent) {
@@ -1855,10 +1855,10 @@ export default class UsageQueue extends View {
         .child(copyJobTitle(job, `copy-title-dialog-${job.id}`).flex_1().text_size(15).font_semibold())
         .child(div().text_size(11).text_color(t.dim).child("Esc")),
       div().pt(4).text_size(11.5).text_color(t.dim)
-        .child(`${job.repo} · ${job.agents.join(", ")} · priority ${job.priority} · ${job.id}.json`),
-      div().pt(2).text_size(11.5).text_color(t.dim).child(`Starts from ${BASE_TEXT(job.base)}, taken when it launches.`),
+        .child(selectable("job-meta", `${job.repo} · ${job.agents.join(", ")} · priority ${job.priority} · ${job.id}.json`)),
+      div().pt(2).text_size(11.5).text_color(t.dim).child(selectable("job-base", `Starts from ${BASE_TEXT(job.base)}, taken when it launches.`)),
       div().pt(2).text_size(11.5).text_color(t.dim)
-        .child(`Permissions · ${PERMISSION_PROFILES[launched ? launched.permissions ?? "default" : job.permissions].label}`),
+        .child(selectable("job-permissions", `Permissions · ${PERMISSION_PROFILES[launched ? launched.permissions ?? "default" : job.permissions].label}`)),
       ...this.promptSection(t, job, allocation, launched),
     ];
 
@@ -1866,26 +1866,26 @@ export default class UsageQueue extends View {
       body.push(this.section(t, launched ? "Launched" : "Allocation"));
       body.push(h_flex().gap(8).items_center()
         .child(dot(status.light))
-        .child(div().text_size(12.5).font_medium().child(routeText(route)))
-        .child(div().text_size(11.5).text_color(t.dim).child(SIZE_LABEL[route.size] ?? "Medium")));
-      body.push(div().pt(4).text_size(12).text_color(t.muted).child(`${LIGHT_WORD[status.light]}: ${status.reason}`));
+        .child(div().text_size(12.5).font_medium().child(selectable("route-text", routeText(route))))
+        .child(div().text_size(11.5).text_color(t.dim).child(selectable("route-size", SIZE_LABEL[route.size] ?? "Medium"))));
+      body.push(div().pt(4).text_size(12).text_color(t.muted).child(selectable("route-judgement", `${LIGHT_WORD[status.light]}: ${status.reason}`)));
       if (!launched && allocation.auto) {
-        body.push(div().pt(8).text_size(12).text_color(t.accent).child(data.state.paused
+        body.push(div().pt(8).text_size(12).text_color(t.accent).child(selectable("auto-note", data.state.paused
           ? "Auto: scheduled launches are paused."
           : wait ? `Auto: launches by itself once ${wait.job.title} is finished and there's allowance.`
           : status.light === "red"
             ? `Auto: launches by itself when there's allowance${whenOpen(status) ? ` (next reset ${whenOpen(status)})` : ""}.`
             : slotHolder(job) ? `Auto: ${inLineText(slotHolder(job))}`
-            : "Auto: launches within a minute."));
+            : "Auto: launches within a minute.")));
       }
       if (launched) {
         body.push(div().pt(4).text_size(12).text_color(t.muted)
-          .child(`${ago(s.launched.at)} on ${s.launched.branch}, from ${baseText(s.launched.base)}, in ${s.launched.folder}`));
-        if (s.launched.base?.note) body.push(div().pt(4).text_size(12).text_color(LIGHT.yellow).child(s.launched.base.note));
+          .child(selectable("launched-where", `${ago(s.launched.at)} on ${s.launched.branch}, from ${baseText(s.launched.base)}, in ${s.launched.folder}`)));
+        if (s.launched.base?.note) body.push(div().pt(4).text_size(12).text_color(LIGHT.yellow).child(selectable("base-note", s.launched.base.note)));
         if (canBrake(s) || (!isFinished(s) && launched.takenOver)) {
           body.push(h_flex().pt(10).gap(8).items_center()
             .child(div().flex_1().text_size(12).text_color(launched.braked ? LIGHT.yellow : t.dim)
-              .child(brakeStatus(launched) || "Allowance brake is on."))
+              .child(selectable("brake-status", brakeStatus(launched) || "Allowance brake is on.")))
             .when(!launched.noBrake && !launched.takenOver, (el) => el.child(chip(t, "let-finish", "Let it finish", false,
               (_e, cx) => cx.spawn(async () => { await letFinish(job, launched); cx.notify(); }),
               "Let this run spend its pool's reserve."))));
@@ -1895,13 +1895,13 @@ export default class UsageQueue extends View {
         const w = s.launched.pr;
         if (w) {
           body.push(h_flex().pt(10).gap(8).items_center()
-            .child(div().flex_1().text_size(12.5).font_medium().child(`${PR_MODE_TEXT[w.mode]}: ${prStatus(w)}`))
+            .child(div().flex_1().text_size(12.5).font_medium().child(selectable("pr-status", `${PR_MODE_TEXT[w.mode]}: ${prStatus(w)}`)))
             .when(Boolean(w.url), (el) => el.child(chip(t, "open-pr", "Open PR", false, (_e, cx) => cx.spawn(async () => exec("open", [w.url])), w.url)))
             .when(!PR_DONE.has(w.phase), (el) => el.child(chip(t, "stop-watch", "Stop watching", false,
               (_e, cx) => cx.spawn(async () => { await patchWatch(job.id, { phase: "ended" }); cx.notify(); })))));
-          body.push(div().pt(4).text_size(11.5).text_color(t.dim).child(w.number
+          body.push(div().pt(4).text_size(11.5).text_color(t.dim).child(selectable("pr-note", w.number
             ? `Checked every ${shortDuration(timing().prPollMs)}. Review comments go to the agent, at most ${MAX_ROUNDS} rounds${w.mode === "merge" ? "; a 👍 merges it" : ""}.`
-            : "Waiting for the agent to open the PR."));
+            : "Waiting for the agent to open the PR.")));
           if (w.error) body.push(div().pt(4).text_size(11.5).text_color(LIGHT.yellow).child(selectable("pr-error", w.error)));
         }
         body.push(...this.finishedSection(t, job));
@@ -1915,7 +1915,7 @@ export default class UsageQueue extends View {
           (_e, cx) => { this.showEstimator = !this.showEstimator; cx.notify(); })));
       if (this.showEstimator) body.push(...this.estimateSection(t, job));
       if (route) body.push(...this.allocationSection(t, job, route));
-      else body.push(div().pt(8).text_size(12).text_color(t.dim).child("Choose a job agent with a model and effort in the catalog."));
+      else body.push(div().pt(8).text_size(12).text_color(t.dim).child(selectable("no-route", "Choose a job agent with a model and effort in the catalog.")));
     }
     if (!launched) {
       body.push(this.section(t, "Wait for"));
@@ -1923,9 +1923,9 @@ export default class UsageQueue extends View {
         if (allocation) cx.spawn(async () => setAfter(job, id));
         else { this.after = id; cx.notify(); }
       }));
-      body.push(div().pt(6).text_size(11.5).text_color(wait ? t.accent : t.dim).child(wait
+      body.push(div().pt(6).text_size(11.5).text_color(wait ? t.accent : t.dim).child(selectable("wait-note", wait
         ? `Waits for ${wait.job.title}, which ${wait.why}. Then it starts from the remote's latest, so its work goes on top.`
-        : after ? "What it waited for is finished: it can launch." : "Launches on its own terms. Pick a job to launch this one after it's finished (PR merged, or the agent done)."));
+        : after ? "What it waited for is finished: it can launch." : "Launches on its own terms. Pick a job to launch this one after it's finished (PR merged, or the agent done).")));
       if (wait && jobState(wait.job.id).launched) {
         body.push(h_flex().pt(6).child(chip(t, "mark-after-finished", `Mark ${wait.job.title} finished`, false,
           (_e, cx) => cx.spawn(async () => { await markFinished(wait.job, true); cx.notify(); }),
@@ -1937,9 +1937,9 @@ export default class UsageQueue extends View {
           if (allocation) cx.spawn(async () => setPrMode(job, m));
           else { this.pr = m; cx.notify(); }
         }))));
-      body.push(div().pt(6).text_size(11.5).text_color(t.dim).child(pr === "off"
+      body.push(div().pt(6).text_size(11.5).text_color(t.dim).child(selectable("pr-mode-note", pr === "off"
         ? "The agent just does the work."
-        : `The agent opens a PR. The queue watches it: review comments go back to the agent (up to ${MAX_ROUNDS} rounds, each ending in "@codex review")${pr === "merge" ? ", and a 👍 merges it" : ", and you merge it"}.`));
+        : `The agent opens a PR. The queue watches it: review comments go back to the agent (up to ${MAX_ROUNDS} rounds, each ending in "@codex review")${pr === "merge" ? ", and a 👍 merges it" : ", and you merge it"}.`)));
     }
 
     const launching = running.launches.has(job.id);
