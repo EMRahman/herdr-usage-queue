@@ -1308,7 +1308,7 @@ export default class UsageQueue extends View {
   /** A row's title, and "· after <job>" beside it on the same line for a job that's waiting. Both
    *  shrink and end in "…" when the row is short of room. */
   rowTitle(t, job, kind, wait) {
-    const title = copyJobTitle(job, `copy-title-${kind}-${job.id}`).truncate().text_size(12.5).text_color(kind === "launched" ? t.muted : t.foreground);
+    const title = div().min_w(0).truncate().text_size(12.5).text_color(kind === "launched" ? t.muted : t.foreground).child(job.title);
     if (!wait) return title.flex_1();
     return h_flex().flex_1().min_w(0).gap(4).items_center()
       .child(title)
@@ -1387,7 +1387,7 @@ export default class UsageQueue extends View {
       .on_click(() => this.openJob(job.id))
       .child(div().w(3).h_full().flex_none().bg(MAP_STAGES[stage].color(t)))
       .child(v_flex().flex_1().min_w(0).px(10).gap(2).justify_center()
-        .child(copyJobTitle(job, `copy-title-map-${job.id}`).truncate().text_size(12.5).text_color(stage === "done" ? t.muted : t.foreground))
+        .child(div().min_w(0).truncate().text_size(12.5).text_color(stage === "done" ? t.muted : t.foreground).child(job.title))
         .child(div().min_w(0).truncate().text_size(11).text_color(color).child(text)));
   }
 
