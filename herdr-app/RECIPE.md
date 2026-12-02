@@ -62,9 +62,14 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   from 100%; then `gh api rate_limit` as it stands, read when the dialog opens, with **Check
   again**), and **Files** (Open data folder).
 - **The dependency map** (`popover`, sized to the map: at most 90% of the window, at least
-  600×280, centered): "Dependency map" (15px semibold), and a
+  600×280, centered). Cards and gaps come in three densities (`MAP_DENSITIES` in `graph.js`):
+  roomy (210×48 cards, 12.5/11px text), compact (172×42) and dense (140×36, 11.5/10px). The map
+  takes the roomiest at which every job fits the room it has, measured from its scroll area
+  once laid out (so it follows the window), else the densest, which shows the most and scrolls
+  for the rest. The dialog opens at the size of the map at the density that fits 90% of the
+  window. Inside: "Dependency map" (15px semibold), and a
   `canvas` box: a strip at its top with the legend and counts (Working in `working`, Waiting in
-  `dim`, Merged / done in green), and the map scrolling below it. Each job is a 210×48 card, radius 8 (a `working` border while it
+  `dim`, Merged / done in green), and the map scrolling below it. Each job is a card (210×48 when roomy), radius 8 (a `working` border while it
   works), with a 3px stripe in its stage's colour, its title, and its status ("PR #12 · round
   1/3", "Waits for …", "Needs allocation", "Auto in 2h", "Merged #12 · 3h ago"). Bands from the
   bottom: Merged / done, Working, Waiting, each named in a 104px gutter with a `border` line
