@@ -97,6 +97,14 @@ describe("dragging a job on the map", () => {
     expect(mapDrop(byId("b"), "c", jobs, state)).toEqual({ after: "c", moved: { job: byId("c"), after: "a" } });
   });
 
+  test("moving past hands on a wait for a job not in the queue yet, so it still blocks; a deleted or finished one isn't", () => {
+    const pending = [job("a", 2, "later"), job("b", 2, "a")];
+    expect(mapDrop(pending[0], "b", pending, { jobs: {} }).moved).toEqual({ job: pending[1], after: "later" });
+    expect(mapDrop(pending[0], "b", pending, { jobs: {}, deleted: { later: 1 } }).moved).toEqual({ job: pending[1], after: null });
+    const done = [job("m"), job("a", 2, "m"), job("b", 2, "a")];
+    expect(mapDrop(done[1], "b", done, { jobs: { m: merged("m") } }).moved).toEqual({ job: done[2], after: null });
+  });
+
   test("moving past keeps a launched job's wait: refused", () => {
     const launchedChild = { jobs: { ...state.jobs, b: working("b") } };
     expect(mapDrop(byId("a"), "b", jobs, launchedChild).refused).toMatch(/B has launched/);

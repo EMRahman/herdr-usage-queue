@@ -144,6 +144,8 @@ export function mapDrop(job, targetId, jobs, state) {
   }
   if (!next || waitFor(next, state) !== job.id) return { refused: `${target.title} waits for ${job.title}: that would be a loop.` };
   if (launched.has(next.id)) return { refused: `${next.title} has launched: what it waits for can't change now.` };
-  const handOn = current && byId.has(current) && !isFinished(state.jobs?.[current]) ? current : null;
+  // Handed on unless it no longer holds anything up (finished, or deleted). An id with no job
+  // file yet still blocks (see blockedBy), so it's kept.
+  const handOn = current && !isFinished(state.jobs?.[current]) && !state.deleted?.[current] ? current : null;
   return { after: targetId, moved: { job: next, after: handOn } };
 }
