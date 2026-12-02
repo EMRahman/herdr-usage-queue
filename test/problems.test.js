@@ -165,6 +165,17 @@ describe("warnings", () => {
     expect(readFileSync(store.logPath("msg"), "utf8").match(/WARNING/g)).toHaveLength(2);
   });
 
+  test("an environment secret in a message stays out of the log when the problem recovers", async () => {
+    process.env.UQ_TEST_SECRET = "plainsecret77";
+    await store.updateState((s) => { s.jobs.envj = { createdAt: 1 }; });
+    await store.reportProblem("envj", { code: "c", message: "failed with plainsecret77" });
+    await store.resolveProblem("envj", "c");
+    delete process.env.UQ_TEST_SECRET;
+    const log = readFileSync(store.logPath("envj"), "utf8");
+    expect(log).toContain("RECOVERED");
+    expect(log).not.toContain("plainsecret77");
+  });
+
   test("a queue-wide problem has no job or log", async () => {
     await store.reportProblem(null, { code: "allowance-unreadable", message: "stale" });
     expect((await store.loadState()).problems["allowance-unreadable"].count).toBe(1);

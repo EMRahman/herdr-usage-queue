@@ -297,7 +297,7 @@ export async function resolveProblem(id, code) {
   });
   if (!gone) return state;
   await record({ type: "recovered", job: id, code, after: gone.after, count: gone.count });
-  if (id) await appendLog(id, logEntry("recovered", now, { code, after: gone.after, message: gone.message }));
+  if (id) await appendLog(id, logEntry("recovered", now, { code, after: gone.after, message: gone.message }, envSecrets(globalThis.process?.env)));
   return state;
 }
 

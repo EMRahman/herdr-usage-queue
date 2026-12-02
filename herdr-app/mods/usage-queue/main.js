@@ -350,6 +350,16 @@ async function checkLiveness() {
     const folderExists = await fs.exists(launched.folder);
     const { status } = jobAgent(launched);
     const why = stoppedReason({ launched, folderExists, agentStatus: status, now, startMs: AGENT_START_MS });
+    if (why?.code === "agent-exited" && w && !w.number) {
+      // The agent may have opened its PR and exited before the queue saw it work: look first.
+      let found = null;
+      try { found = await findPR(launched.folder, launched.branch); } catch { continue; }
+      if (found) {
+        await patchWatch(job.id, { number: found.number, url: found.url, phase: "in-review", changedAt: now });
+        await record({ type: "pr-opened", job: job.id, number: found.number, url: found.url });
+        continue;
+      }
+    }
     if (why) {
       if (await markStopped(job.id, launched, why)) {
         data.state = await loadState();
@@ -595,6 +605,7 @@ async function watchPRs() {
     try {
       if (!w.number) {
         const found = await findPR(launched.folder, launched.branch);
+        if (hasProblem(data.state, id, "gh-failed")) await problemResolved(id, "gh-failed");
         if (found) {
           await patchWatch(id, { number: found.number, url: found.url, phase: "in-review", changedAt: now });
           await record({ type: "pr-opened", job: id, number: found.number, url: found.url });
