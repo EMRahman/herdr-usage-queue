@@ -1172,9 +1172,13 @@ const MAP_STAGES = {
   done: { word: "Merged / done", color: () => LIGHT.green, tip: "Its PR is merged, its agent finished (no PR), or you marked it finished." },
 };
 
-/** Room the map dialog needs around the map itself: padding, title, two lines of hint, legend,
- *  border, footer. */
-const MAP_DIALOG = { w: 36 + 2 + 12, h: 36 + 20 + 36 + 24 + 12 + 2 + 42 + 12, minW: 600, minH: 280 };
+/** Room the map dialog needs around the map itself: padding, title, two lines of hint, the map
+ *  area's top strip (legend, or the Remove dependency box), border, footer. */
+const MAP_DIALOG = { w: 36 + 2 + 12, h: 36 + 20 + 36 + 12 + 46 + 2 + 42 + 12, minW: 600, minH: 280 };
+
+/** The strip at the top of the map area, inside its border and above the scrolling map (px, with
+ *  8px padding top and sides): the legend, or the Remove dependency box while a job is dragged. */
+const MAP_TOOL_ROW = 46;
 
 /** How far (px) a press on a waiting job's card moves before it's a drag, not a click. */
 const MAP_DRAG_PX = 4;
@@ -1501,7 +1505,7 @@ export default class UsageQueue extends View {
     if (look.ghost) return card.opacity(0.92).shadow_lg();
     return card.when(look.faded, (el) => el.opacity(0.35))
       .cursor_pointer().hover((s) => s.bg(look.target ? t.selected : t.hover))
-      .tooltip(`${job.title}\n${text}\nClick to open.${movable ? " Drag onto a job to wait for it, or onto empty space to wait for nothing." : ""}`)
+      .tooltip(`${job.title}\n${text}\nClick to open.${movable ? " Drag onto a job to wait for it, or onto Remove dependency to wait for nothing." : ""}`)
       // A drag ends with a release, which can also count as a click on the card it started on.
       .on_click(() => { if (!this.mapDragged()) this.openJob(job.id); })
       .when(movable, (el) => el.on_mouse_down("left", (e) => {
@@ -1546,13 +1550,12 @@ export default class UsageQueue extends View {
     return els;
   }
 
-  /** Drops a dragged job where the pointer was released (canvas px): onto a job, it waits for
-   *  that one (moving past it, when that job waited for it: see mapDrop); onto empty space, for
-   *  nothing. Off the map, nothing changes. */
-  dropOnMap(cx, d, at, hit, inside) {
+  /** Drops a dragged job: on a job (targetId), it waits for that one (moving past it, when that
+   *  job waited for it: see mapDrop); on the Remove dependency box (null), for nothing. */
+  dropOnMap(cx, d, targetId) {
     const job = data.jobs.find((j) => j.id === d.id);
-    if (!job || !inside(at)) return;
-    const change = mapDrop(job, hit(at)?.job.id ?? null, data.jobs, data.state);
+    if (!job) return;
+    const change = mapDrop(job, targetId, data.jobs, data.state);
     if (!change) return;
     if (change.refused) { this.mapNote = { text: change.refused, color: LIGHT.yellow }; return; }
     this.mapNote = null;
@@ -1581,10 +1584,12 @@ export default class UsageQueue extends View {
     });
     const inside = (at) => at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height;
 
-    // A drag under way: the card it started on, the job under the pointer, and what a drop there does.
+    // A drag under way: the card it started on, what's under the pointer (a job's node, null for
+    // the Remove dependency box, undefined for anywhere else: a drop there changes nothing), and
+    // what a drop there does.
     const d = this.drag?.moved && this.drag.at ? this.drag : null;
     const dragged = d ? map.nodes.find((n) => n.job.id === d.id) : null;
-    const over = dragged && inside(d.at) ? hit(d.at) ?? null : undefined;
+    const over = !dragged ? undefined : d.clear ? null : inside(d.at) ? hit(d.at) : undefined;
     const verdict = over === undefined ? null : mapDrop(dragged.job, over?.job.id ?? null, data.jobs, data.state);
     const refused = dragged
       ? new Set(map.nodes.filter((n) => mapDrop(dragged.job, n.job.id, data.jobs, data.state)?.refused).map((n) => n.job.id))
@@ -1594,7 +1599,9 @@ export default class UsageQueue extends View {
       y: Math.max(0, Math.min(height - MAP.h, d.at.y - d.grab.y)),
     };
 
-    const legend = h_flex().pt(6).gap(14).items_center().flex_wrap().children(Object.entries(MAP_STAGES).map(([stage, s]) =>
+    // The legend and the Remove dependency box take turns in the map area's top strip, of fixed
+    // height, so the map doesn't shift when a drag starts.
+    const legend = h_flex().size_full().px(8).gap(14).items_center().overflow_hidden().children(Object.entries(MAP_STAGES).map(([stage, s]) =>
       h_flex().id(`legend-${stage}`).gap(6).items_center().tooltip(s.tip)
         .child(div().w(10).h(10).rounded(3).bg(s.color(t)))
         .child(div().text_size(11.5).text_color(t.muted).child(`${s.word} · ${map.counts[stage]}`))))
@@ -1653,17 +1660,20 @@ export default class UsageQueue extends View {
           this.droppedAt = Date.now();
           const zoom = uiZoom();
           const at = e.local_position ? { x: e.local_position.x / zoom, y: e.local_position.y / zoom } : drag.at;
-          if (at) this.dropOnMap(cx, drag, at, hit, inside);
+          const target = drag.clear ? null : at && inside(at) ? hit(at)?.job.id : undefined;
+          if (target !== undefined) this.dropOnMap(cx, drag, target);
           cx.notify();
         })
       : div().p(MAP.pad).text_size(12).text_color(t.dim).child(data.loaded ? "No jobs yet. Click + to add one." : "Loading…");
 
     // The line under the title: how to use the map, or what a drop would do now.
     const title = dragged?.job.title;
+    const waits = dragged ? waitFor(dragged.job, data.state) : null;
     const hint = !dragged
-      ? this.mapNote ?? { text: "Each job sits above the job it waits for. Click a job to open it. Drag a waiting job onto another to make it wait for that one (onto one that waits for it, to swap their order), or onto empty space to wait for nothing.", color: t.dim }
-      : over === undefined ? { text: "Release here to leave it as it is.", color: t.dim }
+      ? this.mapNote ?? { text: "Each job sits above the job it waits for. Click a job to open it. Drag a waiting job onto another to make it wait for that one (onto one that waits for it, to swap their order), or onto Remove dependency, shown at the top of the map while you drag, to wait for nothing.", color: t.dim }
+      : over === undefined ? { text: `Drop ${title} on a job to make it wait for that one${waits ? ", or on Remove dependency at the top of the map to make it wait for nothing" : ""}. Anywhere else, nothing changes.`, color: t.dim }
       : verdict?.refused ? { text: verdict.refused, color: LIGHT.yellow }
+      : over === null && !verdict ? { text: `${title} doesn't wait for anything: there's no dependency to remove.`, color: t.dim }
       : !verdict ? { text: `Release to leave ${title} as it is.`, color: t.dim }
       : { text: verdict.after ? `Release: ${title} waits for ${over.job.title}.` : `Release: ${title} waits for nothing.`, color: t.accent };
     if (moved) {
@@ -1675,11 +1685,36 @@ export default class UsageQueue extends View {
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().child("Dependency map"))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().pt(4).min_h(36).text_size(11.5).text_color(hint.color).child(selectable("map-hint", hint.text)))
-      .child(legend)
-      .child(div().id("map-scroll-y").mt(12).flex_1().min_h(0).rounded(8).border_1().border_color(t.border).bg(t.canvas)
-        .overflow_y_scrollbar()
-        .child(div().id("map-scroll-x").w_full().overflow_x_scrollbar().child(canvas)))
-      .child(h_flex().pt(12).child(div().flex_1()).child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
+      .child(v_flex().id("map-area").mt(12).flex_1().min_h(0).rounded(8).border_1().border_color(t.border).bg(t.canvas)
+        .overflow_hidden()
+        .child(div().flex_none().h(MAP_TOOL_ROW).pt(8).px(8)
+          .child(dragged ? this.removeDependencyBox(t, dragged.job, waits, over === null) : legend))
+        .child(div().id("map-scroll-y").flex_1().min_h(0).overflow_y_scrollbar()
+          .child(div().id("map-scroll-x").w_full().overflow_x_scrollbar().child(canvas))))
+      .child(h_flex().pt(12).items_center()
+        .child(div().flex_1())
+        .child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
+  }
+
+  /** While a job is dragged on the map: a dashed box to drop it on so it waits for nothing.
+   *  In the map area's top strip, in the legend's place, so it's beside the waiting jobs at the
+   *  top and in view however far the map is scrolled; it follows the pointer itself, as the map's own drop
+   *  handler only knows where the pointer is on the map. */
+  removeDependencyBox(t, job, waits, over) {
+    const on = over && waits;
+    return h_flex().id("map-remove-dependency").w_full().h_full().px(12).gap(8).items_center().justify_center()
+      .rounded(6).border_1().border_dashed().border_color(on ? t.accent : t.dim).when(on, (el) => el.bg(t.selected))
+      .when(!waits, (el) => el.opacity(0.5))
+      .child(div().flex_none().text_size(12).font_medium().text_color(on ? t.accent : t.foreground).child("✕ Remove dependency"))
+      .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim)
+        .child(waits ? `drop here: ${job.title} waits for nothing` : `${job.title} doesn't wait for anything`))
+      .on_window_mouse_move((e, cx) => {
+        const drag = this.drag;
+        if (!drag) return;
+        const l = e.local_position, b = e.bounds;
+        const inBox = Boolean(b) && l.x >= 0 && l.y >= 0 && l.x <= b.width && l.y <= b.height;
+        if (inBox !== Boolean(drag.clear)) { drag.clear = inBox; cx.notify(); }
+      });
   }
 
   // ---------- Settings ----------

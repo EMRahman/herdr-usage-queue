@@ -70,13 +70,13 @@ describe("dragging a job on the map", () => {
   const state = { jobs: { m: merged("m"), w: working("w") } };
   const byId = (id) => jobs.find((j) => j.id === id);
 
-  test("dropped on another job, it waits for that one; on empty space, for nothing", () => {
+  test("dropped on another job, it waits for that one; on Remove dependency (null), for nothing", () => {
     expect(mapDrop(byId("d"), "a", jobs, state)).toEqual({ after: "a" });
     expect(mapDrop(byId("c"), "w", jobs, state)).toEqual({ after: "w" });
     expect(mapDrop(byId("c"), null, jobs, state)).toEqual({ after: null });
   });
 
-  test("dropped on itself, on what it already waits for, or on empty space when it waits for nothing: no change", () => {
+  test("dropped on itself, on what it already waits for, or on Remove dependency when it waits for nothing: no change", () => {
     expect(mapDrop(byId("c"), "c", jobs, state)).toBeNull();
     expect(mapDrop(byId("c"), "b", jobs, state)).toBeNull();
     expect(mapDrop(byId("d"), null, jobs, state)).toBeNull();
