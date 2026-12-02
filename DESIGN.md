@@ -432,6 +432,7 @@ JSON files for v1, built so they can move to a database (likely SQLite) later.
 | Job definitions | `jobs/<id>.json` | You, the form, or an agent |
 | Current state per job: estimate, proposal, approval, auto-launch, status, timestamps | `state.json` | Only the mod |
 | Events: estimated, approved, launched, finished, cost | `history/<date>.jsonl`, append-only | Only the mod |
+| Per-job problem detail: full stderr, argv, git state (redacted) | `logs/<id>.log`, append-only; deleted 7 days after the job finishes | Only the mod |
 | Agent and model overrides (optional) | `catalog.json` | You |
 
 All in `~/.config/herdr-app/usage-queue/`: outside `mods/`, because Herdr reloads a mod whenever
@@ -447,6 +448,28 @@ a file in its folder changes, and inside the app home, where mods may write file
   import of `jobs/`, `state.json` and `history/`.
 - **When to move:** when the daemon arrives (two writers), or when the history gets too big to
   scan.
+
+## Problems and stopped jobs
+
+Each 30 s tick, every launched job that should be working (working, braked or in PR review) is
+checked: its worktree folder must exist, and its agent must be running unless it already worked
+or has a PR. If not, the job is **stopped**: `launched.stopped` is set, a `stopped` event
+(`reason`, `exitCode?`, `lastSeen`) and a fatal `error` are recorded, it frees its slot, and it
+shows as needs-you. Polling and braking skip it.
+
+Other problems are **warnings** (the job continues: `gh` can't run, a PR poll fails, allowance
+can't be read) or **errors** (a step failed for good: launch failed, cleanup gave up). Events in
+the same history files, same `version` 1, with `code`, `message`, `where`, `cwd`, `cwdExists`,
+`stderr` (last lines), `count`; errors add `fatal: true`; `recovered` has `code` and `after`.
+Readers must ignore event types they don't know.
+
+A problem is logged once. Its unresolved state lives in `state.json` (`jobs.<id>.problems.<code>`:
+`since`, `lastAt`, `count`); repeats only bump `count`, and `recovered` is written when the
+condition clears. `logs/<id>.log` gets a timestamped block (message, cwd, argv, exit/signal,
+git status, full stderr) when a problem first appears or its message changes. Tokens, bearer
+headers, URL credentials, `name=secret` pairs and secret-named environment values are redacted
+before anything is written (`problems.js`). `gh` failures carry the real cause: missing working
+folder, exit code, or signal.
 
 ## Data contract with Usage Monitor
 

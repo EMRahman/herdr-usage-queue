@@ -7,6 +7,21 @@
 // no uncommitted or untracked files, and the GitHub branch must still point inside the PR.
 // Otherwise it's kept, with the reason.
 
+/** How long a job's detail log (logs/<id>.log) outlives the job's finish. */
+export const LOG_KEEP_MS = 7 * 24 * 3_600_000;
+
+/**
+ * The jobs whose logs are due for deletion: `files` is [{ id, mtime }]. A log goes LOG_KEEP_MS
+ * after its job finished or was deleted. One whose job the state doesn't know goes that long
+ * after its last write; a job still running or waiting keeps its log.
+ */
+export function expiredLogs(files, { finishedAt, deletedAt = {}, hasJob, now = Date.now() }) {
+  return files.filter(({ id, mtime }) => {
+    const done = finishedAt(id) ?? deletedAt[id] ?? (hasJob(id) ? null : mtime);
+    return typeof done === "number" && now - done > LOG_KEEP_MS;
+  }).map((f) => f.id);
+}
+
 /** A pending cleanup, saved in state.json's `cleanups` by branch: it outlives the job. */
 export function cleanupEntry(job, launched, number, now = Date.now()) {
   return {

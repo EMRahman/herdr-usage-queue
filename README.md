@@ -171,7 +171,7 @@ $Q add --title "Add the schema" --prompt-file plan.md --pr review     # prints t
 $Q add --title "Migrate readers" --prompt "…" --after add-the-schema-mx1a2b3c --pr review
 $Q status                   # the queue at a glance (also: summary)
 $Q list                     # every job and where it is (--all: also jobs done over 2 days ago)
-$Q status <id>              # one job: allocation, branch, worktree, PR, recent history
+$Q status <id>              # one job: allocation, branch, worktree, PR, recent history, warnings, log path
 $Q validate                 # check every job file; exits 1 on errors
 ```
 
@@ -238,7 +238,8 @@ Herdr hands an agent its first message as a plain argument; for one that doesn't
 |---|---|
 | `~/.config/herdr-app/usage-queue/jobs/*.json` | Job definitions |
 | `~/.config/herdr-app/usage-queue/state.json` | Estimates, approvals, launches (the mod writes it) |
-| `~/.config/herdr-app/usage-queue/history/*.jsonl` | Every event, append-only |
+| `~/.config/herdr-app/usage-queue/history/*.jsonl` | Every event, append-only (including `warning`, `error`, `stopped`, `recovered`) |
+| `~/.config/herdr-app/usage-queue/logs/<job>.log` | A job's problems in detail (redacted); deleted 7 days after it finishes |
 
 ## Develop
 

@@ -10,6 +10,7 @@
 // copy redraws. Slow work (estimates, launches) runs in the sidebar copy, so closing a dialog
 // doesn't cancel it.
 
+import * as fs from "fs/promises";
 import { Background, PathBuilder, View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, TextareaState, Textarea, TextView } from "gpui-base";
 import {
@@ -21,6 +22,7 @@ import { cleanUpMerged, cleanupEntry } from "./cleanup.js";
 import { SIZES, SIZE_TEXT } from "./estimate.js";
 import { dependencyMap } from "./graph.js";
 import { fetchPR, findPR, mergePR, myLogin, prHead, prState, rateLimit } from "./github.js";
+import { problemsOf, stoppedReason } from "./problems.js";
 import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.js";
 import { buildEstimatePrompt, jobTask, launchJob, runEstimate } from "./launch.js";
 import { MAX_ROUNDS, doneNotIdle, reviewStep, roundMessage, sendArgs } from "./review.js";
@@ -34,8 +36,8 @@ import { judgeAll, LIGHT_WORD, MIN_HEADROOM, MIN_HEADROOM_CHOICES, minHeadroomOf
 import { suggestTitle, titleChoices } from "./title.js";
 import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
-  deleteJob, ensureFolders, expandHome, loadCatalog, loadDraft, loadJobs, loadState, paths, readPools, record, saveDraft,
-  rewriteJob, updateState, writeNewJob,
+  deleteJob, ensureFolders, expandHome, hasProblem, loadCatalog, loadDraft, loadJobs, loadState, logPath, markStopped, paths,
+  pruneLogs, readPools, record, reportProblem, resolveProblem, rewriteJob, saveDraft, updateState, writeNewJob,
 } from "./store.js";
 import { ago, duration } from "./time.js";
 
@@ -144,8 +146,10 @@ async function refreshReadings() {
     data.pools = await readPools(hasScheduled() || hasRunning());
     data.readAt = Date.now();
     data.readError = "";
+    if (hasProblem(data.state, null, "allowance-unreadable")) await problemResolved(null, "allowance-unreadable");
   } catch (e) {
     data.readError = String(e?.message ?? e);
+    await problemReported(null, { code: "allowance-unreadable", message: `Couldn't read allowance: ${data.readError}`, where: "store.readPools" });
   } finally {
     reading = false;
   }
@@ -292,16 +296,69 @@ async function doLaunch({ id, hash, auto = false }) {
       entry.pr = { mode: prMode, phase: "working", number: null, url: "", rounds: 0, handled: [], sentAt: 0, terminal: null, changedAt: Date.now() };
     }
     data.state = await updateState((st) => { st.jobs[id] = { ...(st.jobs[id] ?? {}), launched: entry }; });
+    if (hasProblem(data.state, id, "launch-failed")) await problemResolved(id, "launch-failed");
     await record({ type: "launched", job: id, auto, route, pool: pool?.id ?? null, light: judgement.light, reason: judgement.reason, ...launched });
     notify({ title: `${auto ? "Allowance is back: launched" : "Launched"}: ${job.title}`, body: `${agent.name} · ${route.model} · ${route.effort} in ${launched.branch}, from ${baseText(launched.base)}`
       + (launched.base.note ? `\n${launched.base.note}` : ""), level: launched.base.note ? "warning" : "info" });
   } catch (e) {
     const error = String(e?.message ?? e);
     await record({ type: "launch-failed", job: id, route, error });
+    await problemReported(id, { code: "launch-failed", message: error, where: "launch.launchJob", cwd: expandHome(job.repo), stderr: e?.stack ?? error }, true);
     notify({ title: `Couldn't launch ${job.title}`, body: error, level: "error" });
   } finally {
     running.launches.delete(id);
     changed();
+  }
+}
+
+// --- Problems: warnings, errors and stopped jobs (see problems.js) ---
+
+/** Notes a problem (see store.reportProblem); never throws, so logging can't break the work it watches. */
+async function problemReported(id, p, fatal = false) {
+  try {
+    data.state = await reportProblem(id, p, { fatal });
+    changed();
+  } catch (e) {
+    console.warn(`usage-queue: couldn't note a problem: ${e}`);
+  }
+}
+
+async function problemResolved(id, code) {
+  try {
+    data.state = await resolveProblem(id, code);
+    changed();
+  } catch (e) {
+    console.warn(`usage-queue: couldn't clear a problem: ${e}`);
+  }
+}
+
+/** What a failed step says about itself: gh errors carry the folder, exit code, signal and stderr. */
+function problemOf(code, e, where) {
+  return { code, message: String(e?.message ?? e), where, cwd: e?.cwd ?? null, stderr: e?.stderr ?? "", argv: e?.argv,
+    exitCode: e?.exitCode, signal: e?.signal };
+}
+
+/** Every launched job that should be working: is its worktree there, and its agent? If not it's
+ *  `stopped`, and waits for you in needs-you rather than sitting in "working". */
+async function checkLiveness() {
+  const now = Date.now();
+  for (const job of data.jobs) {
+    const launched = jobState(job.id).launched;
+    if (!launched || launched.hash !== job.hash || launched.stopped || isFinished(jobState(job.id)) || running.launches.has(job.id)) continue;
+    const w = launched.pr;
+    if (w && PR_DONE.has(w.phase)) continue;
+    const folderExists = await fs.exists(launched.folder);
+    const { status } = jobAgent(launched);
+    const why = stoppedReason({ launched, folderExists, agentStatus: status, now, startMs: AGENT_START_MS });
+    if (why) {
+      if (await markStopped(job.id, launched, why)) {
+        data.state = await loadState();
+        notify({ title: `Stopped: ${job.title}`, body: `${why.reason}. It needs you.`, level: "warning" });
+        changed();
+      }
+    } else if (status && now - (launched.seenAt ?? 0) > 120_000) {
+      await patchLaunch(job.id, launched, (run) => { run.seenAt = now; });
+    }
   }
 }
 
@@ -516,6 +573,7 @@ async function watchPRs() {
   for (const job of data.jobs) {
     if (running.brakes.has(job.id) || running.reviews.has(job.id)) continue;
     const launched = jobState(job.id).launched;
+    if (launched?.stopped) continue;
     if (launched && !launched.pr) await trackFinish(job.id, launched);
     const w = launched?.pr;
     if (w && PR_LATE.has(w.phase)) await lateCheck(job, launched, w, now);
@@ -555,6 +613,7 @@ async function watchPRs() {
       const pr = await fetchPR(launched.folder, w.number);
       // GitHub answered: an earlier failure to reach it is over (a failed send clears on its own).
       if (w.error && !w.sendFailed) await patchWatch(id, { error: undefined });
+      if (hasProblem(data.state, id, "gh-failed")) await problemResolved(id, "gh-failed");
       const me = await myLogin(launched.folder);
       const current = jobState(id).launched;
       if (!current || current.at !== launched.at || !current.pr || PR_DONE.has(current.pr.phase)) continue;
@@ -612,6 +671,7 @@ async function watchPRs() {
       }
     } catch (e) {
       await patchWatch(id, { error: String(e?.message ?? e) });
+      await problemReported(id, problemOf("gh-failed", e, "github.js (pull request poll)"));
     } finally {
       if (sending) running.reviews.delete(id);
     }
@@ -724,6 +784,14 @@ function repoChoices(focusedFolder) {
   return activeRepos([focusedFolder, ...open, ...recent].map(expandHome), checkoutOf);
 }
 
+let logsSweptAt = 0;
+/** Deletes logs of jobs finished (or deleted) a week ago; looks hourly. */
+async function sweepLogs() {
+  if (Date.now() - logsSweptAt < 3_600_000) return;
+  logsSweptAt = Date.now();
+  try { await pruneLogs(data.state); } catch (e) { console.warn(`usage-queue: couldn't prune logs: ${e}`); }
+}
+
 /** Removes merged jobs' worktrees and branches when nothing would be lost (see cleanup.js). */
 async function runCleanups() {
   if (cleaning) return;
@@ -769,6 +837,7 @@ async function runCleanups() {
       closingTerminals.delete(entry.folder);
       data.state = await updateState((s) => { delete s.cleanups?.[entry.branch]; });
       await record({ type: "cleanup", job: entry.job, branch: entry.branch, number: entry.number, ...result });
+      if (late) await problemReported(entry.job, { code: "cleanup-gave-up", message: result.reason, where: "cleanup.cleanUpMerged", cwd: entry.folder }, true);
       if (result.status === "kept") {
         notify({ title: `Kept ${entry.branch}`, body: `${entry.title}: ${result.reason}`, level: "warning" });
       }
@@ -1106,6 +1175,7 @@ function mapStatus(t, { job, stage }) {
   if (stage === "working") {
     const brake = brakeStatus(s.launched);
     const w = s.launched.pr;
+    if (s.launched.stopped) return { text: `Stopped: ${s.launched.stopped.reason}`, color: LIGHT.yellow };
     if (brake) return { text: brake, color: LIGHT.yellow };
     if (w?.phase === "needs-you") return { text: prStatus(w), color: LIGHT.yellow };
     return { text: w ? prStatus(w) : `Working · ${ago(s.launched.at)}`, color: t.working };
@@ -1161,8 +1231,10 @@ export default class UsageQueue extends View {
     // Launched jobs' PRs: each is checked on GitHub as often as Settings says, 30 s at most (see watchPRs).
     // Then merged jobs' worktrees and branches go (see runCleanups).
     cx.timer.every(30_000, (cx) => cx.spawn(async () => {
+      await checkLiveness();
       await watchPRs();
       await runCleanups();
+      await sweepLogs();
     }));
     // Dialogs hand their work here so that closing them doesn't cancel it.
     cx.timer.every(1000, (cx) => {
@@ -1275,15 +1347,18 @@ export default class UsageQueue extends View {
       const w = s.launched?.pr;
       const finished = isFinished(s);
       const brake = finished ? "" : brakeStatus(s.launched);
-      const error = s.launched.braked?.error ?? w?.error;
-      const tone = s.launched.braked && !finished ? LIGHT.yellow
+      const stopped = s.launched.stopped && !finished ? `Stopped: ${s.launched.stopped.reason}` : "";
+      const problems = problemsOf(s, finished);
+      const error = problems.length ? problems.map((p) => `${p.message}${p.count > 1 ? ` (×${p.count})` : ""}`).join("\n")
+        : s.launched.braked?.error ?? w?.error;
+      const tone = (s.launched.braked || s.launched.stopped) && !finished ? LIGHT.yellow
         : !w ? t.dim : w.phase === "merged" || w.phase === "approved" ? LIGHT.green
         : w.phase === "needs-you" ? LIGHT.yellow : t.muted;
       right = h_flex().min_w(0).gap(4).items_center()
         .when(Boolean(error), (el) => el.child(div().id(`warn-${job.id}`).text_size(11).text_color(LIGHT.yellow)
           .tooltip(error).child("⚠")))
         .child(div().min_w(0).truncate().text_size(11).text_color(tone)
-          .child(brake || (w ? prStatus(w) : s.launched?.at ? ago(s.launched.at) : "")))
+          .child(stopped || brake || (w ? prStatus(w) : s.launched?.at ? ago(s.launched.at) : "")))
         .when(finished, (el) => el.child(rowButton(t, `delete-${job.id}`, "Delete", true, `Delete ${job.title} from the queue`,
           (cx) => cx.spawn(async () => {
             const current = jobState(job.id);
@@ -1652,6 +1727,24 @@ export default class UsageQueue extends View {
   }
 
   /** A launched job's "finished" line: how it finishes, and Mark finished for when you say so. */
+  /** Unresolved warnings and errors, with where the log is. */
+  problemsSection(t, job) {
+    const s = jobState(job.id);
+    const problems = problemsOf(s, isFinished(s));
+    const stopped = s.launched?.stopped && !isFinished(s) ? s.launched.stopped : null;
+    if (!problems.length && !stopped) return [];
+    const log = logPath(job.id);
+    return [
+      div().pt(10).text_size(12.5).font_medium().text_color(LIGHT.yellow).child(stopped ? `Stopped: ${stopped.reason}` : "Warnings"),
+      ...problems.map((p) => div().pt(4).text_size(11.5).text_color(LIGHT.yellow)
+        .child(selectable(`problem-${p.code}`, `${p.message} · since ${ago(p.since)}${p.count > 1 ? ` · ×${p.count}` : ""}`))),
+      h_flex().pt(4).gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child(selectable("problem-log", `Log: ${log}`)))
+        .child(chip(t, "open-log", "Open log", false, (_e, cx) => cx.spawn(async () => exec("open", ["-t", log])), "Open the job's log in your text editor."))
+        .child(chip(t, "copy-log", "Copy path", false, (_e, cx) => { cx.write_to_clipboard(log); notify({ title: "Log path copied", level: "info" }); })),
+    ];
+  }
+
   finishedSection(t, job) {
     const launched = jobState(job.id).launched;
     const marked = Boolean(launched?.markedFinishedAt);
@@ -1904,6 +1997,7 @@ export default class UsageQueue extends View {
             : "Waiting for the agent to open the PR."));
           if (w.error) body.push(div().pt(4).text_size(11.5).text_color(LIGHT.yellow).child(selectable("pr-error", w.error)));
         }
+        body.push(...this.problemsSection(t, job));
         body.push(...this.finishedSection(t, job));
       }
     } else {

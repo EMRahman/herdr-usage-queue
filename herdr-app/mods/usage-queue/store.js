@@ -4,6 +4,7 @@
 //   <app home>/usage-queue/jobs/<id>.json      job definitions (you, the form, or an agent)
 //   <app home>/usage-queue/state.json          each job's estimate, approval and launch (this mod only)
 //   <app home>/usage-queue/history/<day>.jsonl what happened, append-only (this mod only)
+//   <app home>/usage-queue/logs/<id>.log       a job's problems in detail (see problems.js); removed 7 days after it finishes
 //   <app home>/usage-queue/catalog.json        optional: agent and model overrides
 //
 // Outside mods/, because Herdr reloads a mod whenever a file in its folder changes.
@@ -12,7 +13,9 @@ import * as fs from "fs/promises";
 import { createHash } from "crypto";
 import { appHome, exec, home, readTextFile, setShared, shared, writeTextFile } from "herdr";
 import { mergeCatalog } from "./catalog.js";
-import { readJob } from "./queue.js";
+import { expiredLogs } from "./cleanup.js";
+import { clear, envSecrets, logEntry, problemEvent, raise } from "./problems.js";
+import { finishedAt, readJob } from "./queue.js";
 import { checkIn, CONSUMERS_KEY, contractUsable, poolsFromContract, poolsFromReport, WINDOWS_KEY } from "./rule.js";
 import { day } from "./time.js";
 
@@ -21,7 +24,7 @@ export const STATE_VERSION = 1;
 export const paths = () => {
   const base = `${appHome()}/usage-queue`;
   return {
-    base, jobs: `${base}/jobs`, history: `${base}/history`, state: `${base}/state.json`,
+    base, jobs: `${base}/jobs`, history: `${base}/history`, logs: `${base}/logs`, state: `${base}/state.json`,
     catalog: `${base}/catalog.json`, draft: `${base}/draft.json`,
   };
 };
@@ -224,4 +227,113 @@ async function readReport(refresh = false) {
     return JSON.parse(result.stdout).report;
   }
   throw new Error("Couldn't find Bun to read Usage Monitor's readings.");
+}
+
+// --- Problems: warnings, errors and stopped jobs (see problems.js) ---
+
+export const logPath = (id) => `${paths().logs}/${id}.log`;
+
+/** Appends to a job's detail log. Never throws: a log that can't be written mustn't break the queue. */
+async function appendLog(id, text) {
+  try {
+    await fs.mkdir(paths().logs, { recursive: true });
+    await fs.appendFile(logPath(id), text);
+  } catch (e) {
+    console.warn(`usage-queue: couldn't write ${id}'s log: ${e}`);
+  }
+}
+
+/** `git status` and HEAD in `cwd`, for the log; "" when there's no folder or git can't say. */
+async function gitState(cwd) {
+  if (!cwd || !(await fs.exists(cwd))) return "";
+  try {
+    const status = await exec("git", ["--no-optional-locks", "status", "--short", "--branch"], { cwd, timeout: 10_000 });
+    const head = await exec("git", ["rev-parse", "HEAD"], { cwd, timeout: 10_000 });
+    return [`HEAD ${head.stdout.trim()}`, status.stdout.trim(), status.code !== 0 ? status.stderr.trim() : ""].filter(Boolean).join("\n");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Notes a problem with job `id` (null: the queue itself). `p`: { code, message, where, cwd, stderr,
+ * argv, exitCode, signal }. The first time (or with a new message) it goes to history and the
+ * job's log; repeats only bump count and lastAt in state.json. `fatal` makes it an `error`:
+ * this step failed for good. Resolves with the new state.
+ */
+export async function reportProblem(id, p, { fatal = false } = {}) {
+  const now = Date.now();
+  const cwdExists = p.cwd ? await fs.exists(p.cwd) : null;
+  const full = { ...p, cwdExists };
+  let outcome = null;
+  const state = await updateState((s) => {
+    outcome = null; // a retried write runs this again
+    if (id && !s.jobs[id]) return;
+    const holder = id ? s.jobs[id] : s;
+    holder.problems ??= {};
+    outcome = raise(holder.problems, p, now);
+    if (fatal) holder.problems[p.code].fatal = true;
+  });
+  if (!outcome) return state;
+  if (outcome.first) {
+    await record({ ...problemEvent(fatal ? "error" : "warning", id, full, outcome.entry.count) });
+  }
+  if (id && (outcome.first || outcome.changed)) {
+    const git = await gitState(p.cwd);
+    await appendLog(id, logEntry(fatal ? "error" : "warning", now, { ...full, git }, envSecrets(globalThis.process?.env)));
+  }
+  return state;
+}
+
+/** A condition cleared: removes the problem and writes `recovered`. Resolves with the new state. */
+export async function resolveProblem(id, code) {
+  const now = Date.now();
+  let gone = null;
+  const state = await updateState((s) => {
+    gone = null;
+    const holder = id ? s.jobs[id] : s;
+    gone = clear(holder?.problems, code, now);
+    if (holder?.problems && !Object.keys(holder.problems).length) delete holder.problems;
+  });
+  if (!gone) return state;
+  await record({ type: "recovered", job: id, code, after: gone.after, count: gone.count });
+  if (id) await appendLog(id, logEntry("recovered", now, { code, after: gone.after, message: gone.message }));
+  return state;
+}
+
+/** Whether a job (or the queue, id null) has an unresolved problem with this code. */
+export const hasProblem = (state, id, code) => Boolean((id ? state.jobs?.[id] : state)?.problems?.[code]);
+
+/**
+ * A launched job that isn't working any more: it moves to "needs you" (state: launched.stopped),
+ * `stopped` goes to history, and the cause is logged as a fatal error. `why`: { code, reason, message }.
+ */
+export async function markStopped(id, launched, why, { exitCode = null, lastSeen = null } = {}) {
+  const now = Date.now();
+  const seen = lastSeen ?? launched.seenAt ?? launched.at;
+  let marked = false;
+  await updateState((s) => {
+    marked = false;
+    const current = s.jobs[id]?.launched;
+    if (!current || current.at !== launched.at || current.stopped) return;
+    current.stopped = { reason: why.reason, at: now, lastSeen: seen, ...(exitCode === null ? {} : { exitCode }) };
+    marked = true;
+  });
+  if (!marked) return false;
+  await record({ type: "stopped", job: id, reason: why.reason, ...(exitCode === null ? {} : { exitCode }), lastSeen: seen });
+  await appendLog(id, logEntry("stopped", now, { reason: why.reason, exitCode, lastSeen: seen }));
+  return reportProblem(id, { code: why.code, message: why.message, where: "queue liveness check", cwd: launched.folder }, { fatal: true });
+}
+
+/** Deletes logs of jobs that finished (or were deleted) more than a week ago. Resolves with the names removed. */
+export async function pruneLogs(state, now = Date.now()) {
+  let names = [];
+  try { names = (await fs.readdir(paths().logs)).filter((n) => n.endsWith(".log")); } catch { return []; }
+  const files = [];
+  for (const name of names) {
+    try { files.push({ id: name.slice(0, -4), mtime: (await fs.stat(`${paths().logs}/${name}`)).mtimeMs }); } catch {}
+  }
+  const gone = expiredLogs(files, { finishedAt: (id) => finishedAt(state.jobs?.[id]), deletedAt: state.deleted ?? {}, hasJob: (id) => Boolean(state.jobs?.[id]), now });
+  for (const id of gone) await fs.unlink(logPath(id)).catch(() => {});
+  return gone;
 }

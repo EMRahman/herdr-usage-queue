@@ -17,6 +17,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { agentOf, DEFAULT_CATALOG, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
 import { agentLights, allocationFor, blockedBy, finishedAt, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
+import { problemsOf } from "./problems.js";
 import { judgeAll, LIGHT_WORD, minHeadroomOf, poolsFromReport, reserveOf } from "./rule.js";
 import { ago, duration } from "./time.js";
 
@@ -133,6 +134,7 @@ export function statusOf(job, jobs, state) {
       if (launched.markedFinishedAt) return { phase: "done", text: "Finished (marked by you)" };
       return { phase: "done", text: w ? `Merged ${pr}` : "Done: the agent finished" };
     }
+    if (launched.stopped) return { phase: "needs-you", text: `Stopped: ${launched.stopped.reason}` };
     if (launched.braked) return { phase: "braked", text: `Braked: ${launched.braked.reason ?? "allowance at the reserve"}` };
     if (w?.phase === "needs-you" || w?.phase === "closed" || w?.phase === "ended") {
       return { phase: "needs-you", text: w.phase === "closed" ? `PR ${pr} closed` : w.phase === "ended" ? "Stopped watching its PR" : `PR ${pr} needs you` };
@@ -189,7 +191,8 @@ export function listOrder(a, b) {
 function rowOf(job, jobs, state, now) {
   const launched = currentLaunch(job, state);
   return { id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo,
-    repoName: repoNameOf(job, launched?.pr), ...withTime(job, jobs, state, now) };
+    repoName: repoNameOf(job, launched?.pr), ...withTime(job, jobs, state, now),
+    problems: problemsOf(state.jobs?.[job.id], isFinished(state.jobs?.[job.id] ?? {})) };
 }
 
 const HOUR = 3_600_000;
@@ -211,6 +214,10 @@ export function nextStep(job, state) {
   const launched = currentLaunch(job, state);
   const pr = launched?.pr?.mode && launched.pr.mode !== "off" ? launched.pr : null;
   const prUrl = typeof pr?.url === "string" ? pr.url : null;
+  if (launched?.stopped) {
+    const gone = launched.stopped.reason === "worktree missing";
+    return { next: gone ? "Its worktree is gone: re-add the job, or mark it finished in the queue" : "Look at why it stopped (see status <id>)", prUrl };
+  }
   if (pr?.phase === "needs-you") return { next: "Review the PR", prUrl };
   if (pr?.phase === "closed") return { next: "Its PR was closed: reopen it, or mark the job finished in the queue", prUrl };
   if (pr?.phase === "ended") return { next: "The queue stopped watching its PR: check it", prUrl };
@@ -307,7 +314,7 @@ export function summaryLines({ counts, active, doneRecently, hiddenDone }, now =
   lines.push(busy.length ? [...busy, doneToday].filter(Boolean).join(" · ") : ["Nothing queued or running", doneToday].filter(Boolean).join(" · "));
   lines.push(...allowance);
   for (const r of active) {
-    lines.push(`- ${shorten(r.title)}: ${r.text} · ${r.when}`);
+    lines.push(`- ${shorten(r.title)}: ${r.text} · ${r.when}${r.problems?.length ? ` ⚠ ${r.problems.length} unresolved warning${r.problems.length === 1 ? "" : "s"}` : ""}`);
     if (r.next) lines.push(`  → ${r.next}${r.prUrl ? ` ${r.prUrl}` : ""}`);
   }
   if (doneRecently.length) {
@@ -437,7 +444,10 @@ const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance
             reserve, where it brakes; from Usage Monitor's cached reading), whether
             auto launches are paused, each job that isn't done (most urgent first,
             with what to do when it needs you), and what finished in the last 24 hours.
-  status    <id>: one job, its allocation, launch, PR and recent history, with times.
+  status    <id>: one job, its allocation, launch, PR and recent history, with times,
+            its unresolved warnings, its last warning/error and the path of its log.
+            Jobs with an unresolved warning are marked ⚠ in the summary; --json rows
+            carry problems: [{ code, message, since, count }].
   list      Every job, where it is and when: unfinished jobs first (by priority),
             then finished ones, newest first. Jobs finished more than 2 days ago
             are left out unless --all.
@@ -581,12 +591,20 @@ function status(v, ids, base, out, now, readReport) {
   const s = state.jobs[id] ?? {};
   const allocation = allocationFor(job, state);
   const launched = allocation && s.launched?.hash === job.hash ? s.launched : null;
-  const events = history(base, id).slice(-10);
+  const all = history(base, id);
+  const events = all.slice(-10);
+  const jobProblems = problemsOf(s, isFinished(s));
+  const lastProblem = [...all].reverse().find((e) => e.type === "warning" || e.type === "error" || e.type === "stopped") ?? null;
+  const logFile = join(base, "logs", `${id}.log`);
+  const log = existsSync(logFile) ? logFile : null;
   const result = {
     id, title: job.title, repo: job.repo, repoName: repoNameOf(job, launched?.pr), agents: job.agents, priority: job.priority, after: waitFor(job, state) ?? null,
     ...withTime(job, jobs, state, now),
     allocation: allocation ? { ...allocation.route, auto: Boolean(allocation.auto), pr: allocation.pr ?? job.pr } : null,
     launched: launched ? { at: launched.at, branch: launched.branch, folder: launched.folder, pr: launched.pr ?? null } : null,
+    problems: jobProblems,
+    lastProblem: lastProblem && { ...lastProblem, count: jobProblems.find((p) => p.code === lastProblem.code)?.count ?? lastProblem.count ?? null },
+    log,
     history: events,
   };
   if (v.json) { out(JSON.stringify(result, null, 2)); return 0; }
@@ -598,7 +616,13 @@ function status(v, ids, base, out, now, readReport) {
   if (launched) out(`  launched ${ago(launched.at, now)} (${date(launched.at)}) on ${launched.branch} in ${tilde(launched.folder ?? "")}`);
   if (result.atKind === "finished") out(`  ${result.when} (${date(result.at)})`);
   if (launched?.pr?.number) out(`  PR ${repoNameOf(job, launched.pr) ?? ""}#${launched.pr.number}${launched.pr.url ? ` ${launched.pr.url}` : ""}`);
-  if (events.length) out(`  history:\n${events.map((e) => `    ${ago(e.at, now)} (${date(e.at)})  ${e.type}`).join("\n")}`);
+  if (jobProblems.length) out(`  unresolved:\n${jobProblems.map((p) => `    ⚠ ${p.code}: ${p.message} (since ${ago(p.since, now)}, ×${p.count})`).join("\n")}`);
+  if (lastProblem) {
+    const l = result.lastProblem;
+    out(`  last ${l.type}: ${l.code ?? "stopped"} ${ago(l.at, now)}${l.count ? `, ×${l.count}` : ""}: ${l.message ?? l.reason}${jobProblems.some((p) => p.code === l.code) ? "" : " (resolved)"}`);
+  }
+  if (log) out(`  log: ${log}`);
+  if (events.length) out(`  history:\n${events.map((e) => `    ${ago(e.at, now)} (${date(e.at)})  ${e.type}${e.code ? ` ${e.code}` : ""}`).join("\n")}`);
   return 0;
 }
 
