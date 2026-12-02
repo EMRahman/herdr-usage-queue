@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { dependencyMap } from "../herdr-app/mods/usage-queue/graph.js";
+import { dependencyMap, mapDrop } from "../herdr-app/mods/usage-queue/graph.js";
 
 const route = { agent: "claude", model: "sonnet", effort: "medium" };
-const job = (id, priority = 2, after = null) => ({ id, hash: id, priority, createdAt: priority, after });
+const job = (id, priority = 2, after = null) => ({ id, title: id.toUpperCase(), hash: id, priority, createdAt: priority, after });
 const queued = (id) => ({ approval: { hash: id, route } });
 const working = (id, at = 1) => ({ approval: { hash: id, route }, launched: { hash: id, at, pr: { mode: "merge", phase: "in-review" } } });
 const merged = (id, at = 1) => ({ approval: { hash: id, route }, launched: { hash: id, at, pr: { mode: "merge", phase: "merged" } } });
@@ -62,5 +62,35 @@ describe("dependency map", () => {
     const jobs = [job("a"), job("b"), job("c", 2, "a")];
     const state = { jobs: { c: { approval: { hash: "c", route, after: "b" } } } };
     expect(dependencyMap(jobs, state).edges).toEqual([{ from: "b", to: "c", met: false }]);
+  });
+});
+
+describe("dragging a job on the map", () => {
+  const jobs = [job("a"), job("b", 2, "a"), job("c", 2, "b"), job("d"), job("m"), job("w")];
+  const state = { jobs: { m: merged("m"), w: working("w") } };
+  const byId = (id) => jobs.find((j) => j.id === id);
+
+  test("dropped on another job, it waits for that one; on empty space, for nothing", () => {
+    expect(mapDrop(byId("d"), "a", jobs, state)).toEqual({ after: "a" });
+    expect(mapDrop(byId("c"), "w", jobs, state)).toEqual({ after: "w" });
+    expect(mapDrop(byId("c"), null, jobs, state)).toEqual({ after: null });
+  });
+
+  test("dropped on itself, on what it already waits for, or on empty space when it waits for nothing: no change", () => {
+    expect(mapDrop(byId("c"), "c", jobs, state)).toBeNull();
+    expect(mapDrop(byId("c"), "b", jobs, state)).toBeNull();
+    expect(mapDrop(byId("d"), null, jobs, state)).toBeNull();
+  });
+
+  test("a saved allocation's wait counts: that's what the drop changes", () => {
+    const allocated = { jobs: { ...state.jobs, d: { approval: { hash: "d", route, after: "a" } } } };
+    expect(mapDrop(byId("d"), "a", jobs, allocated)).toBeNull();
+    expect(mapDrop(byId("d"), null, jobs, allocated)).toEqual({ after: null });
+  });
+
+  test("refused: a loop, a finished job, or a job that has launched", () => {
+    expect(mapDrop(byId("a"), "c", jobs, state).refused).toMatch(/C waits for A .*loop/);
+    expect(mapDrop(byId("d"), "m", jobs, state).refused).toMatch(/M is finished/);
+    expect(mapDrop(byId("w"), "d", jobs, state).refused).toMatch(/W has launched/);
   });
 });
