@@ -73,7 +73,14 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   child's column, so a chain is one vertical line; trees with something working are leftmost,
   then waiting, then finished ones (`graph.js`). Arrows are `PathBuilder` curves from each job down to the one it waits for:
   dashed `dim` while the job waited for is unfinished, solid green once it is. Clicking a card
-  opens its job dialog on top.
+  opens its job dialog on top. A waiting job's card can be dragged (after 4px of movement; less
+  is a click): a copy follows the pointer, the card it left fades, and so do jobs it can't wait
+  for (finished ones, or ones that wait for it). Over a job it can wait for, that card takes an
+  `accent` border on `selected` and a dashed `accent` arrow previews the new wait; the line under
+  the title says what releasing does. Dropped on a job, it waits for that one; on empty space,
+  for nothing; outside the map, or where it already was, nothing changes. The wait is saved in
+  the job's allocation when it has one, else as `"after"` in its job file (`mapDrop` in
+  `graph.js` decides; refusals show in yellow under the title).
 - **The add dialog** (560px): Title, Prompt (150px), Repository: up to six repo chips
   (24px, radius 6, the folder name; hover for the path), the focused pane's repo first and
   selected, then repos open in local spaces or panes, then recent jobs' repos. Worktrees and

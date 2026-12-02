@@ -2,7 +2,7 @@
 // waiting ones, furthest from running at the top. Each job sits above the job it waits for.
 // Pure: jobs and state in, positions and edges out.
 
-import { classify, isFinished, waitFor } from "./queue.js";
+import { canWaitFor, classify, isFinished, waitFor } from "./queue.js";
 
 /** Where a job is: "working" (launched, not finished), "waiting" (not launched) or "done"
  *  (launched and finished: merged, its agent done, or marked finished). */
@@ -107,4 +107,25 @@ export function dependencyMap(jobs, state) {
   const counts = { working: 0, waiting: 0, done: 0 };
   for (const n of nodes) counts[n.stage]++;
   return { nodes, edges, counts, cols: next, rows: base, bands };
+}
+
+/**
+ * What dropping a job dragged on the map does. Dropped on another job, it waits for that one; on
+ * empty space (targetId null), for nothing. Only a waiting job moves: once launched, what it
+ * waited for no longer matters.
+ *
+ * Returns { after } (null: waits for nothing), { refused: why } when the drop isn't allowed, or
+ * null when it changes nothing (dropped on itself, or on what it already waits for).
+ */
+export function mapDrop(job, targetId, jobs, state) {
+  if (targetId === job.id) return null;
+  if (classify(jobs, state).launched.some((j) => j.id === job.id)) return { refused: `${job.title} has launched: what it waits for can't change now.` };
+  const current = waitFor(job, state) ?? null;
+  if (!targetId) return current ? { after: null } : null;
+  if (targetId === current) return null;
+  const target = jobs.find((j) => j.id === targetId);
+  if (!target) return { refused: "That job is gone." };
+  if (canWaitFor(job, jobs, state).some((j) => j.id === targetId)) return { after: targetId };
+  if (isFinished(state.jobs?.[targetId])) return { refused: `${target.title} is finished: there's nothing to wait for.` };
+  return { refused: `${target.title} waits for ${job.title} (directly or further down): that would be a loop.` };
 }

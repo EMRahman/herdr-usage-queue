@@ -29,7 +29,7 @@ This installs the `usage-queue` sidebar mod and the `/usage-queue` (`/uq`) skill
 2. **Allocate** — pick size, agent, model, and effort, or click **Estimate with a model** to get a suggestion.
 3. **Launch or Auto** — **Launch now** starts immediately; **Auto** waits for allowance and a free slot, and pauses/resumes working jobs if allowance hits your reserve. Each job runs in a fresh git worktree (branched from the remote's default branch) in a background space.
 4. **PRs & cleanup** *(optional)* — have the agent open a PR, address review comments (up to 3 rounds), and optionally merge on a 👍. Once merged, clean worktrees and branches are removed automatically.
-5. **Dependencies** *(optional)* — chain jobs with **Wait for** (`--after`) so follow-up work starts after the previous job finishes, and view chains in the dependency map.
+5. **Dependencies** *(optional)* — chain jobs with **Wait for** (`--after`) so follow-up work starts after the previous job finishes, and view chains in the dependency map, where dragging a waiting job onto another changes what it waits for.
 
 ## Allowance lights
 

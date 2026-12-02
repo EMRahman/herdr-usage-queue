@@ -20,7 +20,7 @@ import {
 import { agentOf, estimatorEffort, launchArgv, mergeCatalog, modelOf, PERMISSION_PROFILES, startArgs } from "./catalog.js";
 import { cleanUpMerged, cleanupEntry } from "./cleanup.js";
 import { SIZES, SIZE_TEXT } from "./estimate.js";
-import { dependencyMap } from "./graph.js";
+import { dependencyMap, mapDrop } from "./graph.js";
 import { fetchPR, findPR, mergePR, myLogin, prHead, prState, rateLimit } from "./github.js";
 import { problemsOf, stoppedReason } from "./problems.js";
 import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.js";
@@ -912,6 +912,16 @@ async function setAfter(job, after) {
   changed();
 }
 
+/** Changes what a waiting job waits for, from the map: its saved allocation's wait when it has
+ *  one, else the job file's "after" (an unallocated job has nowhere else to keep it). */
+async function changeWaitFor(job, after) {
+  if (allocationFor(job, data.state)) return setAfter(job, after);
+  await rewriteJob(job, (raw) => { if (after) raw.after = after; else delete raw.after; });
+  await record({ type: "wait-for", job: job.id, after });
+  await reloadJobs();
+  changed();
+}
+
 async function setPrMode(job, pr) {
   data.state = await updateState((s) => {
     const allocation = allocationFor(job, s);
@@ -1162,8 +1172,15 @@ const MAP_STAGES = {
   done: { word: "Merged / done", color: () => LIGHT.green, tip: "Its PR is merged, its agent finished (no PR), or you marked it finished." },
 };
 
-/** Room the map dialog needs around the map itself: padding, title, legend, border, footer. */
-const MAP_DIALOG = { w: 36 + 2 + 12, h: 36 + 20 + 20 + 24 + 12 + 2 + 42 + 12, minW: 600, minH: 280 };
+/** Room the map dialog needs around the map itself: padding, title, two lines of hint, legend,
+ *  border, footer. */
+const MAP_DIALOG = { w: 36 + 2 + 12, h: 36 + 20 + 36 + 24 + 12 + 2 + 42 + 12, minW: 600, minH: 280 };
+
+/** How far (px) a press on a waiting job's card moves before it's a drag, not a click. */
+const MAP_DRAG_PX = 4;
+
+/** The app's zoom: event positions are in window px, the map's in its own. */
+const uiZoom = () => Number(settings()?.zoom) || 1;
 
 /** Where the map's rows and columns go, and its size. Rows count up from the bottom: finished
  *  jobs low, jobs furthest from running on top. */
@@ -1275,7 +1292,7 @@ export default class UsageQueue extends View {
     let w = Math.max(MAP_DIALOG.minW, width + MAP_DIALOG.w), h = Math.max(MAP_DIALOG.minH, height + MAP_DIALOG.h);
     try {
       const view = globalThis.window?.viewport_size?.();
-      const zoom = Number(settings()?.zoom) || 1;
+      const zoom = uiZoom();
       if (view?.width && view?.height) {
         w = Math.min(w, (view.width / zoom) * 0.9);
         h = Math.min(h, (view.height / zoom) * 0.9);
@@ -1465,35 +1482,55 @@ export default class UsageQueue extends View {
 
   // ---------- Dependency map ----------
 
-  /** One job on the map: a card with a stripe in its stage's colour, its title and where it is. */
-  mapNode(t, node, x, y) {
+  /** One job on the map: a card with a stripe in its stage's colour, its title and where it is.
+   *  A waiting job's card can be dragged onto another job (see renderMap). `look`: `ghost` for
+   *  the copy that follows the pointer, `faded` for the card being dragged and jobs it can't
+   *  wait for, `target` for the job it would wait for if dropped now. */
+  mapNode(t, node, x, y, look = {}) {
     const { job, stage } = node;
     const { text, color } = mapStatus(t, node);
-    return h_flex().id(`map-${job.id}`).absolute().left(x).top(y).w(MAP.w).h(MAP.h).rounded(8).border_1()
-      .border_color(stage === "working" ? t.working : t.border).bg(t.background).overflow_hidden()
-      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${job.title}\n${text}\nClick to open.`)
-      .on_click(() => this.openJob(job.id))
+    const movable = stage === "waiting";
+    const card = h_flex().id(`${look.ghost ? "map-ghost" : "map"}-${job.id}`).absolute().left(x).top(y).w(MAP.w).h(MAP.h)
+      .rounded(8).border_1().overflow_hidden()
+      .border_color(look.ghost || look.target ? t.accent : stage === "working" ? t.working : t.border)
+      .bg(look.target ? t.selected : t.background)
       .child(div().w(3).h_full().flex_none().bg(MAP_STAGES[stage].color(t)))
       .child(v_flex().flex_1().min_w(0).px(10).gap(2).justify_center()
         .child(div().min_w(0).truncate().text_size(12.5).text_color(stage === "done" ? t.muted : t.foreground).child(job.title))
         .child(div().min_w(0).truncate().text_size(11).text_color(color).child(text)));
+    if (look.ghost) return card.opacity(0.92).shadow_lg();
+    return card.when(look.faded, (el) => el.opacity(0.35))
+      .cursor_pointer().hover((s) => s.bg(look.target ? t.selected : t.hover))
+      .tooltip(`${job.title}\n${text}\nClick to open.${movable ? " Drag onto a job to wait for it, or onto empty space to wait for nothing." : ""}`)
+      // A drag ends with a release, which can also count as a click on the card it started on.
+      .on_click(() => { if (!this.mapDragged()) this.openJob(job.id); })
+      .when(movable, (el) => el.on_mouse_down("left", (e) => {
+        const zoom = uiZoom();
+        const grab = e.local_position ? { x: e.local_position.x / zoom, y: e.local_position.y / zoom } : { x: MAP.w / 2, y: MAP.h / 2 };
+        this.drag = { id: job.id, start: e.position, grab, at: null, moved: false };
+      }));
   }
 
-  /** The arrows: from the bottom of the job waiting down to the top of the job it waits for.
-   *  Solid green once that job is finished, dashed while it isn't. */
-  mapEdges(t, map, spot) {
+  /** Whether the pointer is dragging a card, or just dropped one. */
+  mapDragged() {
+    return Boolean(this.drag?.moved) || Date.now() - (this.droppedAt ?? 0) < 400;
+  }
+
+  /** Arrows, each { a, b, kind } from the job waiting (a, its card's top left) to the job it
+   *  waits for (b), with the head at b: from the bottom of one down to the top of the other.
+   *  Kinds: "open" dashed while the job waited for is unfinished, "met" solid green once it is,
+   *  "preview" the wait a drop would set. */
+  mapEdges(t, edges) {
     const paint = globalThis.window?.paint_path;
-    if (typeof paint !== "function" || typeof PathBuilder?.stroke !== "function" || !map.edges.length) return [];
+    if (typeof paint !== "function" || typeof PathBuilder?.stroke !== "function" || !edges.length) return [];
     const els = [];
-    for (const met of [false, true]) {
-      const edges = map.edges.filter((e) => e.met === met);
-      if (!edges.length) continue;
-      let line = PathBuilder.stroke(1.5);
-      if (!met) line = line.dash_array([4, 3]);
+    for (const kind of ["open", "met", "preview"]) {
+      const own = edges.filter((e) => e.kind === kind);
+      if (!own.length) continue;
+      let line = PathBuilder.stroke(kind === "preview" ? 2 : 1.5);
+      if (kind !== "met") line = line.dash_array([4, 3]);
       let heads = PathBuilder.fill();
-      for (const e of edges) {
-        // From the job waiting (a) to the job it waits for (b), where the head is.
-        const a = spot(e.to), b = spot(e.from);
+      for (const { a, b } of own) {
         const x1 = a.x + MAP.w / 2, x2 = b.x + MAP.w / 2;
         // Normally the job waited for is lower down; a dependency set after launch can point up.
         const down = b.y > a.y;
@@ -1502,18 +1539,54 @@ export default class UsageQueue extends View {
         line = line.move_to(x1, y1).cubic_bezier_to(x2, y2, x1, y1 + bend, x2, y2 - bend);
         heads = heads.add_polygon([[x2, tip], [x2 - 4, y2], [x2 + 4, y2]], true);
       }
-      const color = met ? LIGHT.green : t.dim;
+      const color = kind === "met" ? LIGHT.green : kind === "preview" ? t.accent : t.dim;
       els.push(globalThis.window.paint_path(line.build(), color).absolute().inset_0());
       els.push(globalThis.window.paint_path(heads.build(), color).absolute().inset_0());
     }
     return els;
   }
 
+  /** Drops a dragged job where the pointer was released (canvas px): onto a job, it waits for
+   *  that one; onto empty space, for nothing. Off the map, nothing changes. */
+  dropOnMap(cx, d, at, hit, inside) {
+    const job = data.jobs.find((j) => j.id === d.id);
+    if (!job || !inside(at)) return;
+    const change = mapDrop(job, hit(at)?.job.id ?? null, data.jobs, data.state);
+    if (!change) return;
+    if (change.refused) { this.mapNote = { text: change.refused, color: LIGHT.yellow }; return; }
+    this.mapNote = null;
+    cx.spawn(async (cx) => {
+      try {
+        await changeWaitFor(job, change.after);
+      } catch (e) {
+        this.mapNote = { text: `Couldn't change what ${job.title} waits for: ${e?.message ?? e}`, color: LIGHT.red };
+      }
+      cx.notify();
+    });
+  }
+
   renderMap(t) {
     const p = props();
     const map = dependencyMap(data.jobs, data.state);
     const { x, y, width, height } = mapGeometry(map);
-    const byId = new Map(map.nodes.map((n) => [n.job.id, { x: x(n.col), y: y(n.row) }]));
+    const spotOf = new Map(map.nodes.map((n) => [n.job.id, { x: x(n.col), y: y(n.row) }]));
+    const hit = (at) => map.nodes.find((n) => {
+      const s = spotOf.get(n.job.id);
+      return at.x >= s.x && at.x <= s.x + MAP.w && at.y >= s.y && at.y <= s.y + MAP.h;
+    });
+    const inside = (at) => at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height;
+
+    // A drag under way: the card it started on, the job under the pointer, and what a drop there does.
+    const d = this.drag?.moved && this.drag.at ? this.drag : null;
+    const dragged = d ? map.nodes.find((n) => n.job.id === d.id) : null;
+    const over = dragged && inside(d.at) ? hit(d.at) ?? null : undefined;
+    const verdict = over === undefined ? null : mapDrop(dragged.job, over?.job.id ?? null, data.jobs, data.state);
+    const allowed = dragged ? new Set(canWaitFor(dragged.job, data.jobs, data.state).map((j) => j.id)) : null;
+    const ghost = dragged && {
+      x: Math.max(0, Math.min(width - MAP.w, d.at.x - d.grab.x)),
+      y: Math.max(0, Math.min(height - MAP.h, d.at.y - d.grab.y)),
+    };
+
     const legend = h_flex().pt(6).gap(14).items_center().flex_wrap().children(Object.entries(MAP_STAGES).map(([stage, s]) =>
       h_flex().id(`legend-${stage}`).gap(6).items_center().tooltip(s.tip)
         .child(div().w(10).h(10).rounded(3).bg(s.color(t)))
@@ -1532,18 +1605,60 @@ export default class UsageQueue extends View {
       }
       return els;
     });
+
+    // While a drop would change the dragged job's wait, its old arrow goes and the new one shows.
+    const changing = verdict && "after" in verdict;
+    const edges = map.edges.filter((e) => !(changing && e.to === dragged.job.id))
+      .map((e) => ({ a: spotOf.get(e.to), b: spotOf.get(e.from), kind: e.met ? "met" : "open" }));
+    const preview = changing && verdict.after ? [{ a: ghost, b: spotOf.get(verdict.after), kind: "preview" }] : [];
+
     const canvas = map.nodes.length
-      ? div().relative().flex_none().w(width).h(height)
+      ? div().id("map-canvas").relative().flex_none().w(width).h(height)
         .children(bands)
-        .children(this.mapEdges(t, map, (id) => byId.get(id)))
-        .children(map.nodes.map((n) => this.mapNode(t, n, x(n.col), y(n.row))))
+        .children(this.mapEdges(t, edges))
+        .children(map.nodes.map((n) => this.mapNode(t, n, x(n.col), y(n.row), !dragged ? {} : {
+          faded: n === dragged || (!allowed.has(n.job.id) && n.job.id !== waitFor(dragged.job, data.state)),
+          target: changing && verdict.after === n.job.id,
+        })))
+        .children(this.mapEdges(t, preview))
+        .when(dragged, (el) => el.child(this.mapNode(t, dragged, ghost.x, ghost.y, { ghost: true })))
+        .on_window_mouse_move((e, cx) => {
+          const drag = this.drag;
+          if (!drag) return;
+          // Released outside the window, where no release reaches us.
+          if (e.pressed_button !== "left") { this.drag = null; return cx.notify(); }
+          const zoom = uiZoom();
+          drag.at = { x: e.local_position.x / zoom, y: e.local_position.y / zoom };
+          if (!drag.moved && Math.hypot(e.position.x - drag.start.x, e.position.y - drag.start.y) < MAP_DRAG_PX * zoom) return;
+          if (!drag.moved) this.mapNote = null;
+          drag.moved = true;
+          cx.notify();
+        })
+        .on_window_mouse_up("left", (e, cx) => {
+          const drag = this.drag;
+          this.drag = null;
+          if (!drag?.moved) return;
+          this.droppedAt = Date.now();
+          const zoom = uiZoom();
+          const at = e.local_position ? { x: e.local_position.x / zoom, y: e.local_position.y / zoom } : drag.at;
+          if (at) this.dropOnMap(cx, drag, at, hit, inside);
+          cx.notify();
+        })
       : div().p(MAP.pad).text_size(12).text_color(t.dim).child(data.loaded ? "No jobs yet. Click + to add one." : "Loading…");
+
+    // The line under the title: how to use the map, or what a drop would do now.
+    const title = dragged?.job.title;
+    const hint = !dragged
+      ? this.mapNote ?? { text: "Each job sits above the job it waits for. Click a job to open it. Drag a waiting job onto another to make it wait for that one, or onto empty space to wait for nothing.", color: t.dim }
+      : over === undefined ? { text: "Release here to leave it as it is.", color: t.dim }
+      : verdict?.refused ? { text: verdict.refused, color: LIGHT.yellow }
+      : !verdict ? { text: `Release to leave ${title} as it is.`, color: t.dim }
+      : { text: verdict.after ? `Release: ${title} waits for ${over.job.title}.` : `Release: ${title} waits for nothing.`, color: t.accent };
     return v_flex().id("map-dialog").size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground).text_size(13)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().child("Dependency map"))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(div().pt(4).text_size(11.5).text_color(t.dim)
-        .child("Each job sits above the job it waits for. Click a job to open it."))
+      .child(div().pt(4).min_h(36).text_size(11.5).text_color(hint.color).child(selectable("map-hint", hint.text)))
       .child(legend)
       .child(div().id("map-scroll-y").mt(12).flex_1().min_h(0).rounded(8).border_1().border_color(t.border).bg(t.canvas)
         .overflow_y_scrollbar()
