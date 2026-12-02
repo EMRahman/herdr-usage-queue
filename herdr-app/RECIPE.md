@@ -63,7 +63,8 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   again**), and **Files** (Open data folder).
 - **The dependency map** (`popover`, sized to the map: at most 96% of the window each way, at
   least 600×280, centered; a bigger map scrolls both ways in one area, with its bars always
-  shown on the edges in view): "Dependency map" (15px semibold), and a
+  shown on the edges in view; after a drop changes the map's shape, the dialog opens again at
+  the size that now fits it, the new one before the old one closes, as dialogs can't be resized): "Dependency map" (15px semibold), and a
   `canvas` box: a strip at its top with the legend and counts (Working in `working`, Waiting in
   `dim`, Merged / done in green), and the map scrolling below it. Each job is a 210×48 card, radius 8 (a `working` border while it
   works), with a 3px stripe in its stage's colour, its title, and its status ("PR #12 · round

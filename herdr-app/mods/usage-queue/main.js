@@ -1184,6 +1184,22 @@ const MAP_TOOL_ROW = 46;
  *  it still reads as a dialog. */
 const MAP_SHARE = 0.96;
 
+/** The map dialog's size for a map (px, whole): as big as the map needs, at least MAP_DIALOG's
+ *  minimum, up to MAP_SHARE of the window each way. A bigger map scrolls (see renderMap). */
+function mapDialogSize(map) {
+  const { width, height } = mapGeometry(map);
+  let w = Math.max(MAP_DIALOG.minW, width + MAP_DIALOG.w), h = Math.max(MAP_DIALOG.minH, height + MAP_DIALOG.h);
+  try {
+    const view = globalThis.window?.viewport_size?.();
+    const zoom = uiZoom();
+    if (view?.width && view?.height) {
+      w = Math.min(w, (view.width / zoom) * MAP_SHARE);
+      h = Math.min(h, (view.height / zoom) * MAP_SHARE);
+    }
+  } catch { /* no window size: the dialog's own scrollbars cope */ }
+  return { w: Math.round(w), h: Math.round(h) };
+}
+
 /** How far (px) a press on a waiting job's card moves before it's a drag, not a click. */
 const MAP_DRAG_PX = 4;
 
@@ -1294,20 +1310,23 @@ export default class UsageQueue extends View {
     openOverlay({ mod: ID, kind: "dialog", width: 580, height: 0.85, props: { dialog: "job", id } });
   }
 
-  /** The map dialog, as big as the map needs, up to nearly the whole window (MAP_SHARE),
-   *  centered. A map bigger than that scrolls (see renderMap). */
+  /** The map dialog, centered, at mapDialogSize. Its props carry that size, so a change to the
+   *  map can tell whether the dialog still fits it (see refitMap). */
   openMap() {
-    const { width, height } = mapGeometry(dependencyMap(data.jobs, data.state));
-    let w = Math.max(MAP_DIALOG.minW, width + MAP_DIALOG.w), h = Math.max(MAP_DIALOG.minH, height + MAP_DIALOG.h);
-    try {
-      const view = globalThis.window?.viewport_size?.();
-      const zoom = uiZoom();
-      if (view?.width && view?.height) {
-        w = Math.min(w, (view.width / zoom) * MAP_SHARE);
-        h = Math.min(h, (view.height / zoom) * MAP_SHARE);
-      }
-    } catch { /* no window size: the dialog's own scrollbars cope */ }
-    openOverlay({ mod: ID, kind: "dialog", width: Math.round(w), height: Math.round(h), props: { dialog: "map" } });
+    const size = mapDialogSize(dependencyMap(data.jobs, data.state));
+    openOverlay({ mod: ID, kind: "dialog", width: size.w, height: size.h, props: { dialog: "map", size } });
+  }
+
+  /** After a drop changes the map's shape (a column or row more or fewer), the dialog it's in
+   *  opens again at the size that now fits it, as dialogs can't be resized. The new one opens
+   *  before this one closes, so the map never leaves the screen. Nothing happens when the size
+   *  is the same (both as big as the window allows, say). `p`: this dialog's props. */
+  refitMap(p) {
+    if (p.dialog !== "map" || !p.overlay) return;
+    const size = mapDialogSize(dependencyMap(data.jobs, data.state));
+    if (p.size && size.w === p.size.w && size.h === p.size.h) return;
+    openOverlay({ mod: ID, kind: "dialog", width: size.w, height: size.h, props: { dialog: "map", size } });
+    closeOverlay(p.overlay);
   }
 
   openSettings() {
@@ -1564,6 +1583,8 @@ export default class UsageQueue extends View {
     if (!change) return;
     if (change.refused) { this.mapNote = { text: change.refused, color: LIGHT.yellow }; return; }
     this.mapNote = null;
+    // Read now: after the awaits below, this copy's props may not be the ones in reach.
+    const p = props() ?? {};
     cx.spawn(async (cx) => {
       // Jobs are looked up again: an unallocated job's file has a new hash once rewritten.
       const fresh = (id) => data.jobs.find((j) => j.id === id);
@@ -1573,8 +1594,10 @@ export default class UsageQueue extends View {
         await changeWaitFor(fresh(job.id), change.after);
       } catch (e) {
         this.mapNote = { text: `Couldn't change what ${job.title} waits for: ${e?.message ?? e}`, color: LIGHT.red };
+        return cx.notify();
       }
       cx.notify();
+      this.refitMap(p);
     });
   }
 
