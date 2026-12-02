@@ -111,7 +111,7 @@ export function dependencyMap(jobs, state) {
 
 /**
  * What dropping a job dragged on the map does. Dropped on another job, it waits for that one; on
- * empty space (targetId null), for nothing. Only a waiting job moves: once launched, what it
+ * the Remove dependency box (targetId null), for nothing. Only a waiting job moves: once launched, what it
  * waited for no longer matters.
  *
  * Dropped on a job that already waits for it (directly or further down), it moves past that job

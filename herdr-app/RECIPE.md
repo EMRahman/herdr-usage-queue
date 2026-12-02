@@ -80,8 +80,13 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   the title says what releasing does. Dropped on a job, it waits for that one; on a job that waits for it
   (directly or further down), it moves past that job instead of making a loop: it waits for that
   job, and the job that waited for it directly takes over what it waited for (A waits for B, B
-  dropped on A: B waits for A, A for what B waited for), with both new arrows previewed; on
-  empty space, for nothing; outside the map, or where it already was, nothing changes. The wait is saved in
+  dropped on A: B waits for A, A for what B waited for), with both new arrows previewed. While
+  dragging, the footer left of Close holds a **Remove dependency** box (30px, radius 6, dashed
+  `dim` border, "✕ Remove dependency" at 12px medium and "drop here: … waits for nothing" in
+  `dim`; `accent` border on `selected` with the pointer over it; half opacity when the job waits
+  for nothing): dropped there, it waits for nothing. It sits below the map so it's in view
+  however far the map is scrolled. Dropped on empty space, outside the map, or where it already
+  was, nothing changes. The wait is saved in
   the job's allocation when it has one, else as `"after"` in its job file (`mapDrop` in
   `graph.js` decides; refusals show in yellow under the title).
 - **The add dialog** (560px): Title, Prompt (150px), Repository: up to six repo chips
