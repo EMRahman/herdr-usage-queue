@@ -11,7 +11,7 @@
 // doesn't cancel it.
 
 import { Background, PathBuilder, View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Scrollbar, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Scrollbar, TextareaState, Textarea, TextView } from "gpui-base";
 import {
   agents, checking, closeOverlay, exec, focused, knownAgents, notify, openOverlay, panes, pickFolder, props, run,
   setShared, settings, shared, spaces, terminals, theme, watchFolder,
@@ -984,6 +984,12 @@ async function removeJob(id) {
 
 const elapsed = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : duration(ms));
 
+/** Text you can select and copy (errors, mostly); a plain div's text can't be selected. */
+const selectable = (id, text) => {
+  const html = String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
+  return TextView.html(id, `<span>${html}</span>`).selectable(true);
+};
+
 const dot = (light, size = 8) => div().size(size).flex_none().rounded(size).bg(LIGHT[light] ?? "#888888");
 
 /** "Wait for": Nothing, or one of the jobs it can wait for, newest first so the oldest is the
@@ -1708,7 +1714,7 @@ export default class UsageQueue extends View {
         this.show === "reply", (_e, cx) => { this.show = this.show === "reply" ? null : "reply"; cx.notify(); })))
       .when(Boolean(lastRun?.log && !busy), (el) => el.child(chip(t, "open-log", "Open log", false,
         (_e, cx) => cx.spawn(async () => exec("open", [lastRun.log])), lastRun.log))));
-    if (est?.failed) els.push(div().pt(8).text_size(12).text_color(LIGHT.red).child(est.error));
+    if (est?.failed) els.push(div().pt(8).text_size(12).text_color(LIGHT.red).child(selectable("estimate-error", est.error)));
     if (this.show === "prompt") els.push(this.textBox(t, "prompt-text", lastRun?.prompt || this.preview));
     if (this.show === "reply" && lastRun) {
       const text = [lastRun.reply || "(no reply)", lastRun.stderr?.trim() ? `\n--- ${lastRun.by.label} errors\n${lastRun.stderr.trim()}` : ""].join("");
@@ -1778,8 +1784,8 @@ export default class UsageQueue extends View {
       Textarea.new(edit.state).mt(10).w_full().h(150).p(10).rounded(8).border_1().border_color(t.input)
         .bg(t.background).text_size(12),
       h_flex().pt(6).gap(8).items_center()
-        .child(div().flex_1().text_size(11.5).text_color(edit.error ? LIGHT.yellow : t.dim).child(edit.error
-          ?? (allocation ? "Saving clears this job's allocation and Auto; choose them again after." : "")))
+        .child(div().flex_1().text_size(11.5).text_color(edit.error ? LIGHT.yellow : t.dim).child(edit.error ? selectable("prompt-edit-error", edit.error)
+          : (allocation ? "Saving clears this job's allocation and Auto; choose them again after." : "")))
         .child(button(t, "cancel-prompt", "Cancel", "secondary", (_e, cx) => { this.promptEdit = null; cx.notify(); }))
         .child(button(t, "save-prompt", edit.saving ? "Saving…" : "Save prompt", "primary", (_e, cx) => save(cx),
           edit.saving || !text)),
@@ -1884,7 +1890,7 @@ export default class UsageQueue extends View {
               (_e, cx) => cx.spawn(async () => { await letFinish(job, launched); cx.notify(); }),
               "Let this run spend its pool's reserve."))));
           if (launched.braked) body.push(div().pt(4).text_size(11.5).text_color(t.dim)
-            .child(launched.braked.error ?? launched.braked.reason));
+            .child(selectable("brake-error", launched.braked.error ?? launched.braked.reason)));
         }
         const w = s.launched.pr;
         if (w) {
@@ -1896,7 +1902,7 @@ export default class UsageQueue extends View {
           body.push(div().pt(4).text_size(11.5).text_color(t.dim).child(w.number
             ? `Checked every ${shortDuration(timing().prPollMs)}. Review comments go to the agent, at most ${MAX_ROUNDS} rounds${w.mode === "merge" ? "; a 👍 merges it" : ""}.`
             : "Waiting for the agent to open the PR."));
-          if (w.error) body.push(div().pt(4).text_size(11.5).text_color(LIGHT.yellow).child(w.error));
+          if (w.error) body.push(div().pt(4).text_size(11.5).text_color(LIGHT.yellow).child(selectable("pr-error", w.error)));
         }
         body.push(...this.finishedSection(t, job));
       }
@@ -2330,7 +2336,7 @@ export default class UsageQueue extends View {
         .child(waitChips(t, afterId, waitOptions, (id, cx) => { this.afterId = id; this.keepDraft(cx); cx.notify(); })))
       .when(Boolean(launchedNow), (el) => el.child(div().pt(10).text_size(12).text_color(LIGHT.yellow)
         .child("This job has launched, so it can't be edited now. Use Queue again in its dialog to rework it.")))
-      .when(Boolean(this.error), (el) => el.child(div().pt(10).text_size(12).text_color(LIGHT.red).child(this.error)))
+      .when(Boolean(this.error), (el) => el.child(div().pt(10).text_size(12).text_color(LIGHT.red).child(selectable("add-error", this.error))))
       .child(div().pt(10).text_size(11).text_color(t.dim).child(editing
         ? `Saves over ${editing.id}.json; it keeps its id. ⌘↵ saves.${allocationFor(editing, data.state) ? " Saving a change clears its allocation and Auto: choose them again after; saving with nothing changed keeps them." : ""}`
         : `Saved as a file in ${paths().jobs}. ⌘↵ adds it. Esc or Close keeps this as a draft.`))
