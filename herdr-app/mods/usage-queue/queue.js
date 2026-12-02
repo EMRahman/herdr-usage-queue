@@ -209,7 +209,7 @@ export const STARTING_MS = 2 * 60_000;
  *  prompt, or it's braked and will resume. A job you took over or marked finished doesn't. */
 export function holdsSlot(entry, status, now = Date.now()) {
   const run = entry?.launched;
-  if (!run?.route || run.takenOver || run.markedFinishedAt || run.pr?.phase === "merged") return false;
+  if (!run?.route || run.takenOver || run.stopped || run.markedFinishedAt || run.pr?.phase === "merged") return false;
   if (run.braked || status === "working" || status === "blocked") return true;
   // A resume or restart starts the agent again: it keeps the slot while it gets going, as a launch does.
   const startedAt = Math.max(run.at, run.resumedAt ?? 0);
@@ -257,7 +257,7 @@ export function dueToLaunch(jobs, state, catalog, pools, judged, now = Date.now(
 
 export function canBrake(entry) {
   const run = entry?.launched;
-  return Boolean(run?.pool && !run.takenOver && run.pr?.phase !== "merged" && (!run.finishedAt || run.braked));
+  return Boolean(run?.pool && !run.takenOver && !run.stopped && run.pr?.phase !== "merged" && (!run.finishedAt || run.braked));
 }
 
 /** A plan for one reading. Status null means the agent is gone. Undefined means its identity or

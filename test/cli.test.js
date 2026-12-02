@@ -516,3 +516,49 @@ describe("the commands, end to end", () => {
     expect(cli("--help").code).toBe(0);
   });
 });
+
+describe("status <id> with problems", () => {
+  const NOW = Date.UTC(2026, 10, 30, 12);
+  const dir = mkdtempSync(join(tmpdir(), "uq-cli-problems-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  test("shows the unresolved warning, the last error, its count and the log path; --json has problems", () => {
+    const base = join(dir, "usage-queue");
+    mkdirSync(join(base, "jobs"), { recursive: true });
+    mkdirSync(join(base, "history"), { recursive: true });
+    mkdirSync(join(base, "logs"), { recursive: true });
+    writeFileSync(join(base, "jobs", "j.json"), JSON.stringify({ prompt: "Do it", repo: "~/r" }));
+    const j = readJob("j", JSON.stringify({ prompt: "Do it", repo: "~/r" })).job;
+    const hash = (j.hash = require("node:crypto").createHash("sha256").update(JSON.stringify({ prompt: "Do it", repo: "~/r" })).digest("hex").slice(0, 16));
+    writeFileSync(join(base, "state.json"), JSON.stringify({ jobs: { j: {
+      createdAt: 1,
+      approval: { route: { agent: "claude", model: "sonnet", effort: "medium" }, auto: false, pr: "off" },
+      launched: { at: NOW - 60_000, hash, branch: "b", folder: "/gone" },
+      problems: { "gh-failed": { code: "gh-failed", message: "gh pr view: exited with code 1", since: NOW - 30_000, lastAt: NOW, count: 7 } },
+    } } }));
+    writeFileSync(join(base, "history", "2026-01-01.jsonl"), [
+      JSON.stringify({ version: 1, at: NOW - 30_000, type: "warning", job: "j", code: "gh-failed", message: "gh pr view: exited with code 1", count: 1 }),
+      JSON.stringify({ version: 1, at: NOW - 1000, type: "somethingnew", job: "j", extra: true }),
+    ].join("\n") + "\n");
+    writeFileSync(join(base, "logs", "j.log"), "x");
+
+    const lines = [];
+    expect(run(["status", "j"], { base, out: (l) => lines.push(l), now: NOW })).toBe(0);
+    const text = lines.join("\n");
+    expect(text).toContain("gh-failed");
+    expect(text).toContain("×7");
+    expect(text).toContain(`log: ${join(base, "logs", "j.log")}`);
+    expect(text).toContain("somethingnew");
+
+    const json = [];
+    run(["status", "j", "--json"], { base, out: (l) => json.push(l), now: NOW });
+    const parsed = JSON.parse(json.join("\n"));
+    expect(parsed.problems).toEqual([{ code: "gh-failed", message: "gh pr view: exited with code 1", since: NOW - 30_000, count: 7 }]);
+    expect(parsed.lastProblem).toMatchObject({ type: "warning", count: 7 });
+    expect(parsed.log).toBe(join(base, "logs", "j.log"));
+
+    const list = [];
+    run(["status"], { base, out: (l) => list.push(l), now: NOW, readReport: () => ({ error: "none" }) });
+    expect(list.join("\n")).toContain("⚠ 1 unresolved warning");
+  });
+});
