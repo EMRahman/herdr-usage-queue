@@ -88,8 +88,29 @@ describe("dragging a job on the map", () => {
     expect(mapDrop(byId("d"), null, jobs, allocated)).toEqual({ after: null });
   });
 
-  test("refused: a loop, a finished job, or a job that has launched", () => {
-    expect(mapDrop(byId("a"), "c", jobs, state).refused).toMatch(/C waits for A .*loop/);
+  test("dropped on a job that waits for it, it moves past that job instead of making a loop", () => {
+    // b waits for a: a dropped on b now waits for b, and b for what a waited for (nothing).
+    expect(mapDrop(byId("a"), "b", jobs, state)).toEqual({ after: "b", moved: { job: byId("b"), after: null } });
+    // c waits for b, b for a: a dropped on c goes to the end, and b, next in line, takes over.
+    expect(mapDrop(byId("a"), "c", jobs, state)).toEqual({ after: "c", moved: { job: byId("b"), after: null } });
+    // Mid-chain: b dropped on c, so c waits for a (what b waited for) and b for c.
+    expect(mapDrop(byId("b"), "c", jobs, state)).toEqual({ after: "c", moved: { job: byId("c"), after: "a" } });
+  });
+
+  test("moving past hands on a wait for a job not in the queue yet, so it still blocks; a deleted or finished one isn't", () => {
+    const pending = [job("a", 2, "later"), job("b", 2, "a")];
+    expect(mapDrop(pending[0], "b", pending, { jobs: {} }).moved).toEqual({ job: pending[1], after: "later" });
+    expect(mapDrop(pending[0], "b", pending, { jobs: {}, deleted: { later: 1 } }).moved).toEqual({ job: pending[1], after: null });
+    const done = [job("m"), job("a", 2, "m"), job("b", 2, "a")];
+    expect(mapDrop(done[1], "b", done, { jobs: { m: merged("m") } }).moved).toEqual({ job: done[2], after: null });
+  });
+
+  test("moving past keeps a launched job's wait: refused", () => {
+    const launchedChild = { jobs: { ...state.jobs, b: working("b") } };
+    expect(mapDrop(byId("a"), "b", jobs, launchedChild).refused).toMatch(/B has launched/);
+  });
+
+  test("refused: a finished job, or a job that has launched", () => {
     expect(mapDrop(byId("d"), "m", jobs, state).refused).toMatch(/M is finished/);
     expect(mapDrop(byId("w"), "d", jobs, state).refused).toMatch(/W has launched/);
   });

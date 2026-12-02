@@ -114,18 +114,38 @@ export function dependencyMap(jobs, state) {
  * empty space (targetId null), for nothing. Only a waiting job moves: once launched, what it
  * waited for no longer matters.
  *
- * Returns { after } (null: waits for nothing), { refused: why } when the drop isn't allowed, or
- * null when it changes nothing (dropped on itself, or on what it already waits for).
+ * Dropped on a job that already waits for it (directly or further down), it moves past that job
+ * in the chain instead of making a loop: it waits for the job it was dropped on, and the job that
+ * waited for it directly takes over what it waited for. A waits for B, B dropped on A: B waits
+ * for A, and A for what B waited for.
+ *
+ * Returns { after } (null: waits for nothing) plus, for a move past, { moved: { job, after } }
+ * (the other job whose wait changes); { refused: why } when the drop isn't allowed; or null when
+ * it changes nothing (dropped on itself, or on what it already waits for).
  */
 export function mapDrop(job, targetId, jobs, state) {
   if (targetId === job.id) return null;
-  if (classify(jobs, state).launched.some((j) => j.id === job.id)) return { refused: `${job.title} has launched: what it waits for can't change now.` };
+  const launched = new Set(classify(jobs, state).launched.map((j) => j.id));
+  if (launched.has(job.id)) return { refused: `${job.title} has launched: what it waits for can't change now.` };
   const current = waitFor(job, state) ?? null;
   if (!targetId) return current ? { after: null } : null;
   if (targetId === current) return null;
-  const target = jobs.find((j) => j.id === targetId);
+  const byId = new Map(jobs.map((j) => [j.id, j]));
+  const target = byId.get(targetId);
   if (!target) return { refused: "That job is gone." };
   if (canWaitFor(job, jobs, state).some((j) => j.id === targetId)) return { after: targetId };
   if (isFinished(state.jobs?.[targetId])) return { refused: `${target.title} is finished: there's nothing to wait for.` };
-  return { refused: `${target.title} waits for ${job.title} (directly or further down): that would be a loop.` };
+
+  // The target waits for this job: walk down from it to the job that waits for this one directly.
+  let next = target;
+  for (const seen = new Set(); next && !seen.has(next.id) && waitFor(next, state) !== job.id;) {
+    seen.add(next.id);
+    next = byId.get(waitFor(next, state));
+  }
+  if (!next || waitFor(next, state) !== job.id) return { refused: `${target.title} waits for ${job.title}: that would be a loop.` };
+  if (launched.has(next.id)) return { refused: `${next.title} has launched: what it waits for can't change now.` };
+  // Handed on unless it no longer holds anything up (finished, or deleted). An id with no job
+  // file yet still blocks (see blockedBy), so it's kept.
+  const handOn = current && !isFinished(state.jobs?.[current]) && !state.deleted?.[current] ? current : null;
+  return { after: targetId, moved: { job: next, after: handOn } };
 }
