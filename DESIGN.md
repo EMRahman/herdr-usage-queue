@@ -528,7 +528,7 @@ saved allocation. The job dialog shows manual size choices and an optional estim
 map** (an icon in the header) opens a dialog that draws every job, each beside the job it waits
 for: finished jobs at the bottom, then working, then waiting, latest on top. Dragging a waiting
 job onto another job makes it wait for that one (onto a job that waits for it, the two swap
-places in the chain); dropping it on the dashed **Remove dependency** box that appears below the map while dragging
+places in the chain); dropping it on the dashed **Remove dependency** box that appears just above the map while dragging
 makes it wait for nothing.
 
 - **A traffic light per coding agent** (Claude, Codex, Antigravity, …):
