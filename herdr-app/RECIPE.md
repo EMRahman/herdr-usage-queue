@@ -62,9 +62,9 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   from 100%; then `gh api rate_limit` as it stands, read when the dialog opens, with **Check
   again**), and **Files** (Open data folder).
 - **The dependency map** (`popover`, sized to the map: at most 90% of the window, at least
-  600×280, centered): "Dependency map" (15px semibold), a
-  legend with counts (Working in `working`, Waiting in `dim`, Merged / done in green), and a
-  scrolling `canvas` box. Each job is a 210×48 card, radius 8 (a `working` border while it
+  600×280, centered): "Dependency map" (15px semibold), and a
+  `canvas` box: a strip at its top with the legend and counts (Working in `working`, Waiting in
+  `dim`, Merged / done in green), and the map scrolling below it. Each job is a 210×48 card, radius 8 (a `working` border while it
   works), with a 3px stripe in its stage's colour, its title, and its status ("PR #12 · round
   1/3", "Waits for …", "Needs allocation", "Auto in 2h", "Merged #12 · 3h ago"). Bands from the
   bottom: Merged / done, Working, Waiting, each named in a 104px gutter with a `border` line
@@ -81,12 +81,13 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   (directly or further down), it moves past that job instead of making a loop: it waits for that
   job, and the job that waited for it directly takes over what it waited for (A waits for B, B
   dropped on A: B waits for A, A for what B waited for), with both new arrows previewed. While
-  dragging, a **Remove dependency** box takes the legend's place just above the map (the row is
-  36px either way, so the map doesn't move; the box is 30px, radius 6, full width, dashed
-  `dim` border, "✕ Remove dependency" at 12px medium and "drop here: … waits for nothing" in
-  `dim`; `accent` border on `selected` with the pointer over it; half opacity when the job waits
-  for nothing): dropped there, it waits for nothing. It's near the waiting jobs at the top and
-  in view however far the map is scrolled. Dropped on empty space, outside the map, or where it already
+  dragging, a **Remove dependency** box takes the legend's place in the map area's top strip
+  (46px, inside its border and above the scrolling map; the legend sits there otherwise, so the
+  map doesn't move). The box is 38px, radius 6, full width, dashed `dim` border on `canvas`,
+  "✕ Remove dependency" at 12px medium and "drop here: … waits for nothing" in `dim`; `accent`
+  border on `selected` with the pointer over it; half opacity when the job waits for nothing.
+  Dropped there, it waits for nothing. It's beside the waiting jobs at the top and in view
+  however far the map is scrolled. Dropped on empty space, outside the map, or where it already
   was, nothing changes. The wait is saved in
   the job's allocation when it has one, else as `"after"` in its job file (`mapDrop` in
   `graph.js` decides; refusals show in yellow under the title).
