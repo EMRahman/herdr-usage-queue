@@ -1180,6 +1180,10 @@ const MAP_DIALOG = { w: 36 + 2 + 12, h: 36 + 20 + 36 + 12 + 46 + 2 + 42 + 12, mi
  *  8px padding top and sides): the legend, or the Remove dependency box while a job is dragged. */
 const MAP_TOOL_ROW = 46;
 
+/** The most of the window the map dialog takes, each way: nearly all of it, with a margin so
+ *  it still reads as a dialog. */
+const MAP_SHARE = 0.96;
+
 /** How far (px) a press on a waiting job's card moves before it's a drag, not a click. */
 const MAP_DRAG_PX = 4;
 
@@ -1290,7 +1294,8 @@ export default class UsageQueue extends View {
     openOverlay({ mod: ID, kind: "dialog", width: 580, height: 0.85, props: { dialog: "job", id } });
   }
 
-  /** The map dialog, as big as the map needs (at most 90% of the window), centered. */
+  /** The map dialog, as big as the map needs, up to nearly the whole window (MAP_SHARE),
+   *  centered. A map bigger than that scrolls (see renderMap). */
   openMap() {
     const { width, height } = mapGeometry(dependencyMap(data.jobs, data.state));
     let w = Math.max(MAP_DIALOG.minW, width + MAP_DIALOG.w), h = Math.max(MAP_DIALOG.minH, height + MAP_DIALOG.h);
@@ -1298,8 +1303,8 @@ export default class UsageQueue extends View {
       const view = globalThis.window?.viewport_size?.();
       const zoom = uiZoom();
       if (view?.width && view?.height) {
-        w = Math.min(w, (view.width / zoom) * 0.9);
-        h = Math.min(h, (view.height / zoom) * 0.9);
+        w = Math.min(w, (view.width / zoom) * MAP_SHARE);
+        h = Math.min(h, (view.height / zoom) * MAP_SHARE);
       }
     } catch { /* no window size: the dialog's own scrollbars cope */ }
     openOverlay({ mod: ID, kind: "dialog", width: Math.round(w), height: Math.round(h), props: { dialog: "map" } });
@@ -1689,8 +1694,11 @@ export default class UsageQueue extends View {
         .overflow_hidden()
         .child(div().flex_none().h(MAP_TOOL_ROW).pt(8).px(8)
           .child(dragged ? this.removeDependencyBox(t, dragged.job, waits, over === null) : legend))
-        .child(div().id("map-scroll-y").flex_1().min_h(0).overflow_y_scrollbar()
-          .child(div().id("map-scroll-x").w_full().overflow_x_scrollbar().child(canvas))))
+        // One area scrolls both ways, so both bars sit on its edges in view; nested areas put
+        // the horizontal bar at the foot of the map, out of sight until scrolled down to.
+        .child(div().flex_1().min_h(0).relative()
+          .child(div().id("map-scroll").size_full().overflow_scroll().child(canvas))
+          .child(Scrollbar.new("map-scroll").mode("always").absolute().inset_0())))
       .child(h_flex().pt(12).items_center()
         .child(div().flex_1())
         .child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
