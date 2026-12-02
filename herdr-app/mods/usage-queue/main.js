@@ -1388,6 +1388,8 @@ export default class UsageQueue extends View {
       .on_click(() => this.openJob(job.id))
       .child(dot(j.light, 7))
       .child(this.rowTitle(t, job, kind, wait))
+      .when(kind !== "launched" && problemsOf(s).length > 0, (el) => el.child(div().id(`warn-${job.id}`).text_size(11).text_color(LIGHT.yellow)
+        .tooltip(problemsOf(s).map((p) => p.message).join("\n")).child("⚠")))
       .child(right);
   }
 
@@ -1966,6 +1968,8 @@ export default class UsageQueue extends View {
       ...this.promptSection(t, job, allocation, launched),
     ];
 
+    // Also for a job that never launched: a failed launch leaves its error and log here.
+    body.push(...this.problemsSection(t, job));
     if (allocation) {
       body.push(this.section(t, launched ? "Launched" : "Allocation"));
       body.push(h_flex().gap(8).items_center()
@@ -2008,7 +2012,6 @@ export default class UsageQueue extends View {
             : "Waiting for the agent to open the PR."));
           if (w.error) body.push(div().pt(4).text_size(11.5).text_color(LIGHT.yellow).child(selectable("pr-error", w.error)));
         }
-        body.push(...this.problemsSection(t, job));
         body.push(...this.finishedSection(t, job));
       }
     } else {
