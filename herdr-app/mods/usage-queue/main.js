@@ -1547,7 +1547,8 @@ export default class UsageQueue extends View {
   }
 
   /** Drops a dragged job where the pointer was released (canvas px): onto a job, it waits for
-   *  that one; onto empty space, for nothing. Off the map, nothing changes. */
+   *  that one (moving past it, when that job waited for it: see mapDrop); onto empty space, for
+   *  nothing. Off the map, nothing changes. */
   dropOnMap(cx, d, at, hit, inside) {
     const job = data.jobs.find((j) => j.id === d.id);
     if (!job || !inside(at)) return;
@@ -1556,8 +1557,12 @@ export default class UsageQueue extends View {
     if (change.refused) { this.mapNote = { text: change.refused, color: LIGHT.yellow }; return; }
     this.mapNote = null;
     cx.spawn(async (cx) => {
+      // Jobs are looked up again: an unallocated job's file has a new hash once rewritten.
+      const fresh = (id) => data.jobs.find((j) => j.id === id);
       try {
-        await changeWaitFor(job, change.after);
+        // The job that waited for it first, so there's never a loop between the two writes.
+        if (change.moved) await changeWaitFor(fresh(change.moved.job.id), change.moved.after);
+        await changeWaitFor(fresh(job.id), change.after);
       } catch (e) {
         this.mapNote = { text: `Couldn't change what ${job.title} waits for: ${e?.message ?? e}`, color: LIGHT.red };
       }
@@ -1581,7 +1586,9 @@ export default class UsageQueue extends View {
     const dragged = d ? map.nodes.find((n) => n.job.id === d.id) : null;
     const over = dragged && inside(d.at) ? hit(d.at) ?? null : undefined;
     const verdict = over === undefined ? null : mapDrop(dragged.job, over?.job.id ?? null, data.jobs, data.state);
-    const allowed = dragged ? new Set(canWaitFor(dragged.job, data.jobs, data.state).map((j) => j.id)) : null;
+    const refused = dragged
+      ? new Set(map.nodes.filter((n) => mapDrop(dragged.job, n.job.id, data.jobs, data.state)?.refused).map((n) => n.job.id))
+      : null;
     const ghost = dragged && {
       x: Math.max(0, Math.min(width - MAP.w, d.at.x - d.grab.x)),
       y: Math.max(0, Math.min(height - MAP.h, d.at.y - d.grab.y)),
@@ -1606,18 +1613,23 @@ export default class UsageQueue extends View {
       return els;
     });
 
-    // While a drop would change the dragged job's wait, its old arrow goes and the new one shows.
+    // While a drop would change waits (the dragged job's, and the job's it moves past), their old
+    // arrows go and the new ones show.
     const changing = verdict && "after" in verdict;
-    const edges = map.edges.filter((e) => !(changing && e.to === dragged.job.id))
+    const moved = changing ? verdict.moved : null;
+    const edges = map.edges.filter((e) => !(changing && (e.to === dragged.job.id || e.to === moved?.job.id)))
       .map((e) => ({ a: spotOf.get(e.to), b: spotOf.get(e.from), kind: e.met ? "met" : "open" }));
-    const preview = changing && verdict.after ? [{ a: ghost, b: spotOf.get(verdict.after), kind: "preview" }] : [];
+    const preview = [
+      ...(changing && verdict.after ? [{ a: ghost, b: spotOf.get(verdict.after), kind: "preview" }] : []),
+      ...(moved?.after && spotOf.has(moved.after) ? [{ a: spotOf.get(moved.job.id), b: spotOf.get(moved.after), kind: "preview" }] : []),
+    ];
 
     const canvas = map.nodes.length
       ? div().id("map-canvas").relative().flex_none().w(width).h(height)
         .children(bands)
         .children(this.mapEdges(t, edges))
         .children(map.nodes.map((n) => this.mapNode(t, n, x(n.col), y(n.row), !dragged ? {} : {
-          faded: n === dragged || (!allowed.has(n.job.id) && n.job.id !== waitFor(dragged.job, data.state)),
+          faded: n === dragged || refused.has(n.job.id),
           target: changing && verdict.after === n.job.id,
         })))
         .children(this.mapEdges(t, preview))
@@ -1649,11 +1661,15 @@ export default class UsageQueue extends View {
     // The line under the title: how to use the map, or what a drop would do now.
     const title = dragged?.job.title;
     const hint = !dragged
-      ? this.mapNote ?? { text: "Each job sits above the job it waits for. Click a job to open it. Drag a waiting job onto another to make it wait for that one, or onto empty space to wait for nothing.", color: t.dim }
+      ? this.mapNote ?? { text: "Each job sits above the job it waits for. Click a job to open it. Drag a waiting job onto another to make it wait for that one (onto one that waits for it, to swap their order), or onto empty space to wait for nothing.", color: t.dim }
       : over === undefined ? { text: "Release here to leave it as it is.", color: t.dim }
       : verdict?.refused ? { text: verdict.refused, color: LIGHT.yellow }
       : !verdict ? { text: `Release to leave ${title} as it is.`, color: t.dim }
       : { text: verdict.after ? `Release: ${title} waits for ${over.job.title}.` : `Release: ${title} waits for nothing.`, color: t.accent };
+    if (moved) {
+      const then = moved.after ? data.jobs.find((j) => j.id === moved.after)?.title ?? moved.after : "nothing";
+      hint.text += ` ${moved.job.title}, which waited for ${title}, waits for ${then} instead.`;
+    }
     return v_flex().id("map-dialog").size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground).text_size(13)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().child("Dependency map"))
