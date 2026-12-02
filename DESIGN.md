@@ -527,8 +527,8 @@ saved allocation. The job dialog shows manual size choices and an optional estim
 **Launched** appears below the queue with recent launches and PR statuses. The **dependency
 map** (an icon in the header) opens a dialog that draws every job, each beside the job it waits
 for: finished jobs at the bottom, then working, then waiting, latest on top. Dragging a waiting
-job onto another job makes it wait for that one; dropping it on empty space makes it wait for
-nothing.
+job onto another job makes it wait for that one (onto a job that waits for it, the two swap
+places in the chain); dropping it on empty space makes it wait for nothing.
 
 - **A traffic light per coding agent** (Claude, Codex, Antigravity, …):
   - **Green (Ready)**: allowance would reset unused.
