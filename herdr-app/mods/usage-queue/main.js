@@ -1,7 +1,7 @@
 // Usage Queue: queue agent jobs and launch them on whichever subscription has allowance to spare.
 //
 // Three views of one mod:
-// - the sidebar block (no props): launch queue and recent launches, with a light per agent;
+// - the sidebar block (no props): active jobs, launch queue and recent completions, with a light per agent;
 // - the job dialog ({ dialog: "job", id }): set or estimate the allocation and launch;
 // - the add dialog ({ dialog: "add" }): a new job file; with { edit: id }, a queued job's details;
 // - the dependency map ({ dialog: "map" }): every job, each beside the one it waits for.
@@ -33,6 +33,7 @@ import {
 } from "./queue.js";
 import { activeRepos, mainCheckout } from "./repos.js";
 import { judgeAll, LIGHT_WORD, MIN_HEADROOM, MIN_HEADROOM_CHOICES, minHeadroomOf, RESERVE, RESERVE_CHOICES, reserveOf } from "./rule.js";
+import { sidebarLaunch } from "./sidebar.js";
 import { suggestTitle, titleChoices } from "./title.js";
 import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
@@ -222,7 +223,7 @@ const lights = () => agentLights(data.catalog, data.pools, data.judged);
 const lightLines = () => lights().map((l) => `${l.agent.id}: ${l.judgement.light} (${l.judgement.reason})`);
 const jobRouteStatus = (job, route) => routeStatus(data.catalog, route, data.pools, data.judged, job.permissions);
 
-/** The light to show beside a job: its saved or proposed route's, else its agents' best. */
+/** A job's allowance: its saved or proposed route's, else its agents' best. */
 function jobLight(job) {
   const s = jobState(job.id);
   const route = allocationFor(job, data.state)?.route
@@ -1363,26 +1364,28 @@ export default class UsageQueue extends View {
       .when(Boolean(pause), (el) => el.child(pause));
   }
 
-  jobRow(t, job, kind, wait = null, slots = undefined) {
+  jobRow(t, job, { launch, wait, slots } = {}) {
     const s = jobState(job.id);
-    const allocation = allocationFor(job, data.state);
-    const j = kind === "launched" ? { light: s.launched?.light ?? "yellow", reason: "" } : jobLight(job);
+    const allocation = launch ? null : allocationFor(job, data.state);
+    const j = launch ? null : jobLight(job);
     const waitText = wait ? `Waits for ${wait.job.title}, which ${wait.why}.` : "";
     let right = null;
-    if (kind === "queued" && allocation) {
+    if (allocation) {
       const busy = running.launches.has(job.id) || running.allocations.has(job.id);
       const auto = allocation.auto;
       const red = j.light === "red";
       const holder = auto && !wait && !red && !data.state.paused ? slotHolder(job, slots) : null;
+      const opens = red ? whenOpen(j) : "";
       right = busy
-        ? div().text_size(11.5).text_color(t.muted).frames(SPINNER, 90)
+        ? div().flex_none().text_size(11.5).text_color(t.muted).child(running.launches.has(job.id) ? "Launching…" : "Saving…")
         : auto
           ? rowButton(t, `auto-${job.id}`, data.state.paused ? "Paused" : wait ? "Auto after" : holder ? "Auto in line"
-            : `Auto ${red ? whenOpen(j) : "now"}`.trim(), true,
+            : red ? (opens ? `Auto ${opens}` : "Auto · no allowance") : "Auto now", true,
             holder ? `${inLineText(holder)} Now: ${j.reason}\nClick to cancel.`
               : `Launches by itself ${wait ? `once ${wait.job.title} is finished and ` : "when "}there's allowance${data.state.paused ? " (scheduled launches are paused)" : ""}.${wait ? ` ${waitText}` : ""} Now: ${j.reason}\nClick to cancel.`,
             (cx) => cx.spawn(async () => setAuto(job, false)), true)
           : h_flex().gap(4).flex_none()
+            .when(red && !wait, (el) => el.child(div().mr(2).text_size(11).text_color(t.muted).child("No allowance")))
             .child(rowButton(t, `auto-${job.id}`, "Auto", true, data.state.paused
               ? "Schedule this job for when Auto resumes."
               : wait
@@ -1394,27 +1397,24 @@ export default class UsageQueue extends View {
               wait ? waitText : red ? `Not yet: ${j.reason}`
                 : `Start now, even if another job is using the same agent (ignores Auto's one-job-per-agent limit). ${LIGHT_WORD[j.light]}: ${j.reason}`,
               (cx) => requestLaunch(job, cx)));
-    } else if (kind === "queued") {
+    } else if (!launch) {
       const est = currentVersion(job, running.estimates.get(job.id));
       right = est && !est.failed
-        ? div().flex_none().text_size(11.5).text_color(t.muted).frames(SPINNER, 90)
+        ? div().flex_none().text_size(11.5).text_color(t.muted).child("Estimating…")
         : div().flex_none().text_size(11.5).text_color(t.dim).child("Needs allocation");
     } else {
       const w = s.launched?.pr;
-      const finished = isFinished(s);
-      const brake = finished ? "" : brakeStatus(s.launched);
-      const stopped = s.launched.stopped && !finished ? `Stopped: ${s.launched.stopped.reason}` : "";
+      const finished = launch.group === "completed";
       const problems = problemsOf(s, finished);
       const error = problems.length ? problems.map((p) => `${p.message}${p.count > 1 ? ` (×${p.count})` : ""}`).join("\n")
         : s.launched.braked?.error ?? w?.error;
-      const tone = (s.launched.braked || s.launched.stopped) && !finished ? LIGHT.yellow
-        : !w ? t.dim : w.phase === "merged" || w.phase === "approved" ? LIGHT.green
-        : w.phase === "needs-you" ? LIGHT.yellow : t.muted;
-      right = h_flex().min_w(0).gap(4).items_center()
-        .when(Boolean(error), (el) => el.child(div().id(`warn-${job.id}`).text_size(11).text_color(LIGHT.yellow)
+      right = h_flex().flex_none().gap(6).items_center()
+        .when(Boolean(error), (el) => el.child(div().id(`warn-${job.id}`).text_size(11).text_color(t.muted)
           .tooltip(error).child("⚠")))
-        .child(div().min_w(0).truncate().text_size(11).text_color(tone)
-          .child(stopped || brake || (w ? prStatus(w) : s.launched?.at ? ago(s.launched.at) : "")))
+        .child(div().text_size(11.5).text_color(launch.group === "needsYou" ? t.foreground : t.muted)
+          .when(launch.group === "needsYou", (el) => el.font_medium()).child(launch.text))
+        .when(Boolean(launch.prUrl), (el) => el.child(rowButton(t, `open-pr-${job.id}`, "Open PR", true, launch.prUrl,
+          (cx) => cx.spawn(async () => exec("open", [launch.prUrl])))))
         .when(finished, (el) => el.child(rowButton(t, `delete-${job.id}`, "Delete", true, `Delete ${job.title} from the queue`,
           (cx) => cx.spawn(async () => {
             const current = jobState(job.id);
@@ -1423,25 +1423,25 @@ export default class UsageQueue extends View {
             }
           })).text_color(t.ansi1)));
     }
-    const tip = kind === "launched"
-      ? [routeText(s.launched.route), `${s.launched.branch} from ${baseText(s.launched.base)}`,
-        !isFinished(s) ? brakeStatus(s.launched) : "", s.launched.braked?.reason, s.launched.pr?.error].filter(Boolean).join("\n")
+    const tip = launch
+      ? [job.title, launch.text, routeText(s.launched.route), `${s.launched.branch} from ${baseText(s.launched.base)}`,
+        launch.group !== "completed" ? brakeStatus(s.launched) : "", s.launched.stopped?.reason,
+        s.launched.braked?.reason, s.launched.pr?.error].filter(Boolean).join("\n")
       : [job.title, allocation ? routeText(allocation.route) : "Needs allocation", `${LIGHT_WORD[j.light]}: ${j.reason}`, waitText]
         .filter(Boolean).join("\n");
-    return h_flex().id(`job-${kind}-${job.id}`).h(28).px(8).gap(8).flex_none().items_center().rounded(7)
+    return h_flex().id(`job-${launch ? "launched" : "queued"}-${job.id}`).h(28).px(8).gap(8).flex_none().items_center().rounded(7)
       .cursor_pointer().hover((st) => st.bg(t.hover)).tooltip(tip)
       .on_click(() => this.openJob(job.id))
-      .child(dot(j.light, 7))
-      .child(this.rowTitle(t, job, kind, wait))
-      .when(kind !== "launched" && problemsOf(s).length > 0, (el) => el.child(div().id(`warn-${job.id}`).text_size(11).text_color(LIGHT.yellow)
+      .child(this.rowTitle(t, job, launch?.group === "completed", wait))
+      .when(!launch && problemsOf(s).length > 0, (el) => el.child(div().id(`warn-${job.id}`).text_size(11).text_color(t.muted)
         .tooltip(problemsOf(s).map((p) => p.message).join("\n")).child("⚠")))
       .child(right);
   }
 
   /** A row's title, and "· after <job>" beside it on the same line for a job that's waiting. Both
    *  shrink and end in "…" when the row is short of room. */
-  rowTitle(t, job, kind, wait) {
-    const title = div().min_w(0).truncate().text_size(12.5).text_color(kind === "launched" ? t.muted : t.foreground).child(job.title);
+  rowTitle(t, job, finished, wait) {
+    const title = div().min_w(0).truncate().text_size(12.5).text_color(finished ? t.muted : t.foreground).child(job.title);
     if (!wait) return title.flex_1();
     return h_flex().flex_1().min_w(0).gap(4).items_center()
       .child(title)
@@ -1465,41 +1465,54 @@ export default class UsageQueue extends View {
           .tooltip(draft ? "Add a job (continue your draft)" : "Add a job").on_click(() => this.openAdd())
           .child(svg("mods/workspace-chrome/plus.svg").size(14)));
 
+    const rows = [];
+    const groups = { needsYou: [], running: [], pending: [], completed: [] };
+    for (const job of lists.launched) {
+      const launch = sidebarLaunch(jobState(job.id), (run) => running.reviews.has(job.id) ? "working" : jobAgent(run).status);
+      groups[launch.group].push({ job, launch });
+    }
+    const heading = (id, label) => div().id(`${id}-head`).px(8).pt(4).pb(2).flex_none()
+      .truncate().text_size(11).font_medium().text_color(t.muted).child(label);
+    for (const [group, label] of [["needsYou", "Needs you"], ["running", "Running"], ["pending", "On hold"]]) {
+      const jobs = groups[group];
+      if (!jobs.length) continue;
+      rows.push(heading(group, group === "needsYou" ? `${label} (${jobs.length})` : label));
+      for (const { job, launch } of jobs) rows.push(this.jobRow(t, job, { launch }));
+    }
+
     // Ready jobs keep the queue's order; waiting ones go newest first, so the oldest is at the bottom.
-    const rows = [], waiting = [];
+    const queued = [], waiting = new Map();
     const slots = busySlots();
     for (const job of lists.queued) {
       const wait = blockedBy(job, data.jobs, data.state);
-      if (wait) waiting.push({ job, wait });
-      else rows.push(this.jobRow(t, job, "queued", wait, slots));
+      if (wait) waiting.set(job, wait);
+      else queued.push(this.jobRow(t, job, { slots }));
     }
-    const byJob = new Map(waiting.map((w) => [w.job, w.wait]));
-    const waitingRows = newestFirst(waiting.map((w) => w.job)).map((job) => this.jobRow(t, job, "queued", byJob.get(job)));
+    if (queued.length) rows.push(heading("queued", "Queued"), ...queued);
     const showPause = hasScheduled() || lists.launched.some((job) => jobState(job.id).launched.braked && canBrake(jobState(job.id)));
     const pause = () => div().id("pause").flex_none().text_size(11).cursor_pointer()
       .text_color(data.state.paused ? LIGHT.yellow : t.dim).hover((st) => st.text_color(t.foreground))
       .tooltip(data.state.paused ? "Auto launches and resumes are paused. Click to continue." : "Pause Auto launches and resumes")
       .on_click((_e, cx) => cx.spawn(async () => setPaused(!data.state.paused)))
       .child(data.state.paused ? "Paused · resume" : "Pause auto");
-    if (waitingRows.length) {
-      rows.push(div().id("waiting-head").px(8).pt(8).pb(2).truncate().text_size(11).font_medium().text_color(t.dim)
-        .child("Waiting for another job"));
-      rows.push(...waitingRows);
-      if (waitingRows.length > 1) {
+    if (waiting.size) {
+      rows.push(heading("waiting", "Waiting for another job"));
+      for (const job of newestFirst([...waiting.keys()])) rows.push(this.jobRow(t, job, { wait: waiting.get(job) }));
+      if (waiting.size > 1) {
         rows.push(div().id("waiting-order").px(8).pb(2).flex_none().text_size(10.5).text_color(t.dim)
           .tooltip("The oldest waiting job is directly above. Jobs can launch once their dependencies finish and allowance is available.")
           .child("↑ Next to be launched"));
       }
     }
     for (const p of data.problems) {
-      rows.push(h_flex().id(`problem-${p.id}`).h(24).px(8).gap(8).items_center().tooltip(`jobs/${p.id}.json: ${p.error}`)
-        .child(dot("red", 7)).child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(`${p.id}.json: ${p.error}`)));
+      rows.push(div().id(`problem-${p.id}`).h(24).px(8).flex_none().truncate().text_size(12).text_color(t.muted)
+        .tooltip(`jobs/${p.id}.json: ${p.error}`).child(`${p.id}.json: ${p.error}`));
     }
-    if (!rows.length) rows.push(div().id("empty").px(8).py(4).text_size(12).text_color(t.dim)
+    if (!rows.length && !groups.completed.length) rows.push(div().id("empty").px(8).py(4).text_size(12).text_color(t.dim)
       .child(data.loaded ? "Queue is empty. Click + to add a job." : "Loading…"));
-    if (lists.launched.length) {
-      rows.push(div().id("launched-head").px(8).pt(8).pb(2).text_size(11).font_medium().text_color(t.dim).child("Launched"));
-      for (const job of lists.launched.slice(0, 5)) rows.push(this.jobRow(t, job, "launched"));
+    if (groups.completed.length) {
+      rows.push(heading("completed", "Completed"));
+      for (const { job, launch } of groups.completed.slice(0, 5)) rows.push(this.jobRow(t, job, { launch }));
     }
     return v_flex().id("root")
       .size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
