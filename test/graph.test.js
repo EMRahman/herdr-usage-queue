@@ -49,6 +49,20 @@ describe("dependency map", () => {
     expect(map.bands).toEqual([{ stage: "done", from: 0, to: 1 }, { stage: "waiting", from: 2, to: 2 }]);
   });
 
+  test("active chains keep a branch and its completed prerequisite, with other jobs available in the full map", () => {
+    const jobs = [job("base"), job("root", 2, "base"), job("x", 2, "root"), job("y", 2, "root"),
+      job("old", 2, "base"), job("done"), job("independent"), job("other"), job("missing", 2, "typo")];
+    const state = { jobs: { base: merged("base"), root: working("root"), old: merged("old"), done: merged("done") } };
+    const active = dependencyMap(jobs, state, { activeChains: true });
+    expect(Object.keys(place(active)).sort()).toEqual(["base", "missing", "root", "x", "y"]);
+    expect(active.edges).toContainEqual({ from: "base", to: "root", met: true });
+    expect(place(active).x[1]).toBe(place(active).y[1]);
+    expect(place(active).x[0]).not.toBe(place(active).y[0]);
+    expect(active.edges.some((edge) => edge.to === "missing")).toBe(false);
+    expect(dependencyMap(jobs, state).nodes).toHaveLength(jobs.length);
+    expect(mapDrop(jobs[2], "independent", jobs, state)).toEqual({ after: "independent" });
+  });
+
   test("a job whose job is gone is a root; a hand-made loop still shows every job once", () => {
     expect(place(dependencyMap([job("a", 2, "missing")], { jobs: {} }))).toEqual({ a: [0, 0, "waiting"] });
 

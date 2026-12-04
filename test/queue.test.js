@@ -367,7 +367,7 @@ test("the default catalog has a big model per agent", () => {
 });
 
 describe("waiting for another job", () => {
-  const { blockedBy, canWaitFor, isFinished } = require("../herdr-app/mods/usage-queue/queue.js");
+  const { blockedBy, canWaitFor, isFinished, recentlyUnblocked } = require("../herdr-app/mods/usage-queue/queue.js");
   const route = { agent: "claude", model: "sonnet", effort: "medium" };
   const jobs = [
     { id: "a", hash: "a", priority: 1, createdAt: 1 },
@@ -429,15 +429,26 @@ describe("waiting for another job", () => {
     expect(canWaitFor(jobs[2], jobs, state).map((j) => j.id)).toEqual(["a", "b"]);
   });
 
-  test("Auto doesn't launch a job that's waiting", () => {
+  test("a merge clears and briefly highlights only the immediate follow-up in a three-job chain", () => {
     const state = { jobs: {
       a: launched({ mode: "merge", phase: "in-review" }),
       b: { approval: { hash: "b", auto: true, route, after: "a" } },
+      c: { approval: { hash: "c", auto: true, route } },
     } };
     const judged = { claude: { light: "green", waste: 30, headroom: 40, urgency: 5 } };
-    expect(dueToLaunch(jobs.slice(0, 2), state, catalog, pools, judged)).toEqual([]);
-    state.jobs.a.launched.pr.phase = "merged";
-    expect(dueToLaunch(jobs.slice(0, 2), state, catalog, pools, judged).map((j) => j.id)).toEqual(["b"]);
+    const now = 1_000_000;
+    const due = () => dueToLaunch(jobs, state, catalog, pools, judged, now).map((j) => j.id);
+    expect(due()).toEqual([]);
+    expect(recentlyUnblocked(jobs[1], jobs, state, now)).toBeNull();
+    Object.assign(state.jobs.a.launched.pr, { phase: "merged", changedAt: now });
+    expect(due()).toEqual(["b"]);
+    expect(recentlyUnblocked(jobs[1], jobs, state, now)?.job.id).toBe("a");
+    expect(blockedBy(jobs[2], jobs, state)).toMatchObject({ job: { id: "b" }, label: "Prerequisite queued" });
+    expect(recentlyUnblocked(jobs[2], jobs, state, now)).toBeNull();
+    expect(recentlyUnblocked(jobs[1], jobs, state, now + 91_000)).toBeNull();
+    state.jobs.b.launched = { hash: "b", at: now, pr: { mode: "merge", phase: "merged", changedAt: now + 91_000 } };
+    expect(blockedBy(jobs[2], jobs, state)).toBeNull();
+    expect(recentlyUnblocked(jobs[2], jobs, state, now + 91_000)?.job.id).toBe("b");
   });
 });
 

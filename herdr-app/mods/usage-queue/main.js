@@ -4,7 +4,7 @@
 // - the sidebar block (no props): active jobs, launch queue and recent completions, with a light per agent;
 // - the job dialog ({ dialog: "job", id }): set or estimate the allocation and launch;
 // - the add dialog ({ dialog: "add" }): a new job file; with { edit: id }, a queued job's details;
-// - the dependency map ({ dialog: "map" }): every job, each beside the one it waits for.
+// - the dependency map ({ dialog: "map" }): active chains, with an option to see all jobs.
 //
 // Data lives at module scope, shared by every copy; a change bumps a shared revision so every
 // copy redraws. Slow work (estimates, launches) runs in the sidebar copy, so closing a dialog
@@ -28,12 +28,12 @@ import { buildEstimatePrompt, jobTask, launchJob, runEstimate } from "./launch.j
 import { MAX_ROUNDS, doneNotIdle, reviewStep, roundMessage, sendArgs } from "./review.js";
 import {
   agentAllocation, agentLights, allocationFor, applyJobFields, blockedBy, brakeSteps, canBrake, canWaitFor, classify, dueToLaunch, estimatorChoices,
-  finishedAt, holdsSlot, isFinished, jobFields, jobId, newestFirst, jobText, PARALLEL, parallelOf, pinnedRoute, proposeRoute, routeOptions,
+  finishedAt, holdsSlot, isFinished, jobFields, jobId, newestFirst, jobText, PARALLEL, parallelOf, pinnedRoute, proposeRoute, recentlyUnblocked, routeOptions,
   routeStatus, settlingPools, slotOf, takenSlots, waitFor,
 } from "./queue.js";
 import { activeRepos, mainCheckout } from "./repos.js";
 import { judgeAll, LIGHT_WORD, MIN_HEADROOM, MIN_HEADROOM_CHOICES, minHeadroomOf, RESERVE, RESERVE_CHOICES, reserveOf } from "./rule.js";
-import { sidebarLaunch } from "./sidebar.js";
+import { queuedStatus, sidebarLaunch } from "./sidebar.js";
 import { suggestTitle, titleChoices } from "./title.js";
 import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
@@ -186,8 +186,8 @@ async function dispatch() {
 }
 
 /** Auto jobs to launch now (see dueToLaunch). */
-const dueNow = () => dueToLaunch(data.jobs, data.state, data.catalog, data.pools, data.judged, Date.now(), timing().settleMs,
-  new Set(busySlots().keys()));
+const dueNow = (slots = busySlots(), now = Date.now()) => dueToLaunch(data.jobs, data.state, data.catalog, data.pools,
+  data.judged, now, timing().settleMs, new Set(slots.keys()));
 
 /** The slots running jobs hold now, slot → job (see takenSlots), with those of launches under way. */
 function busySlots() {
@@ -206,9 +206,6 @@ function busySlots() {
   return taken;
 }
 
-/** Why an Auto job with allowance hasn't launched: a running job holds its slot. */
-const inLineText = (holder) => `Launches by itself once ${holder.title} stops working: Auto runs ${PARALLEL[parallelOf(data.state)].text}.`;
-
 /** The running job an Auto job waits for a free slot behind, or null. */
 function slotHolder(job, busy = busySlots()) {
   const route = allocationFor(job, data.state)?.route;
@@ -216,12 +213,35 @@ function slotHolder(job, busy = busySlots()) {
   return holder && holder.id !== job.id ? holder : null;
 }
 
+const launchBusy = (id) => running.launches.has(id) || running.allocations.has(id) || running.deletions.has(id);
+
 const jobById = (id) => data.jobs.find((j) => j.id === id) ?? null;
 const jobState = (id) => data.state.jobs?.[id] ?? {};
 const currentVersion = (job, entry) => entry?.hash === job.hash ? entry : null;
 const lights = () => agentLights(data.catalog, data.pools, data.judged);
 const lightLines = () => lights().map((l) => `${l.agent.id}: ${l.judgement.light} (${l.judgement.reason})`);
 const jobRouteStatus = (job, route) => routeStatus(data.catalog, route, data.pools, data.judged, job.permissions);
+
+/** Snapshot the scheduler's candidates and the extra gates checked at launch time. */
+function queueDisplay() {
+  const now = Date.now();
+  const slots = busySlots();
+  const due = new Set(dueNow(slots, now).map((job) => job.id));
+  const settling = settlingPools(data.state, data.judged, now, timing().settleMs);
+  return (job, wait = blockedBy(job, data.jobs, data.state)) => {
+    const id = job.id;
+    const allocation = allocationFor(job, data.state);
+    const { pool, judgement } = allocation ? jobRouteStatus(job, allocation.route) : {};
+    const estimate = currentVersion(job, running.estimates.get(id));
+    const busy = launchBusy(id);
+    const operation = running.launches.has(id) ? "Launching…" : running.deletions.has(id) ? "Deleting…"
+      : running.allocations.has(id) ? "Saving…" : !allocation && !wait && estimate && !estimate.failed ? "Estimating…" : null;
+    const status = queuedStatus({ allocation, wait, judgement, operation, paused: data.state.paused,
+      holder: allocation?.auto ? slotHolder(job, slots) : null, poolBusy: pool && poolBusy(pool.id),
+      settling: settling.has(pool?.id), due: due.has(id) });
+    return { allocation, wait, judgement, busy, status, unblocked: !wait && recentlyUnblocked(job, data.jobs, data.state, now) };
+  };
+}
 
 /** A job's allowance: its saved or proposed route's, else its agents' best. */
 function jobLight(job) {
@@ -275,7 +295,7 @@ async function doEstimate({ id, hash, agentId, modelId }) {
 
 async function doLaunch({ id, hash, auto = false }) {
   const job = jobById(id);
-  if (!job || job.hash !== hash || running.launches.has(id) || running.allocations.has(id) || running.deletions.has(id)) return;
+  if (!job || job.hash !== hash || launchBusy(id)) return;
   const allocation = allocationFor(job, data.state);
   if (!allocation || currentVersion(job, jobState(id).launched) || (auto && (!allocation.auto || data.state.paused))) return;
   const wait = blockedBy(job, data.jobs, data.state);
@@ -1169,7 +1189,7 @@ const MAP = { w: 210, h: 48, colGap: 20, rowGap: 36, pad: 16, gutter: 104 };
 
 const MAP_STAGES = {
   working: { word: "Working", color: (t) => t.working, tip: "Launched: its agent is at work or its PR is open." },
-  waiting: { word: "Waiting", color: (t) => t.dim, tip: "Not launched yet: needs allocation, allowance, or the job it waits for." },
+  waiting: { word: "Queued", color: (t) => t.dim, tip: "Jobs that have yet to launch." },
   done: { word: "Merged / done", color: () => LIGHT.green, tip: "Its PR is merged, its agent finished (no PR), or you marked it finished." },
 };
 
@@ -1216,7 +1236,7 @@ function mapGeometry(map) {
 }
 
 /** A map card's second line: where the job is, and in what colour. */
-function mapStatus(t, { job, stage }) {
+function mapStatus(t, { job, stage }, display) {
   const s = jobState(job.id);
   if (stage === "done") {
     const w = s.launched.pr;
@@ -1233,18 +1253,9 @@ function mapStatus(t, { job, stage }) {
     if (w?.phase === "needs-you") return { text: prStatus(w), color: LIGHT.yellow };
     return { text: w ? prStatus(w) : `Working · ${ago(s.launched.at)}`, color: t.working };
   }
-  const wait = blockedBy(job, data.jobs, data.state);
-  const allocation = allocationFor(job, data.state);
-  if (running.launches.has(job.id)) return { text: "Launching…", color: t.working };
-  if (wait) return { text: `Waits for ${wait.job.title}`, color: t.dim };
-  if (!allocation) return { text: "Needs allocation", color: t.dim };
-  const j = jobLight(job);
-  if (allocation.auto) {
-    const holder = !data.state.paused && j.light !== "red" ? slotHolder(job) : null;
-    return { text: data.state.paused ? "Auto · paused" : j.light === "red" ? `Auto ${whenOpen(j)}`.trim()
-      : holder ? `Auto after ${holder.title}` : "Auto now", color: t.accent };
-  }
-  return j.light === "red" ? { text: "Not yet · no allowance", color: t.dim } : { text: "Ready to launch", color: LIGHT[j.light] };
+  const { status } = display(job);
+  const tip = status.tip === status.text ? status.text : `${status.text}\n${status.tip}`;
+  return { text: status.text, tip, color: LIGHT[status.tone] ?? t[status.tone] };
 }
 
 // --- The view ---
@@ -1277,6 +1288,7 @@ export default class UsageQueue extends View {
     // Checks allowance as often as Settings says: the timer ticks often, and dispatch goes when due.
     let dispatchedAt = Date.now();
     cx.timer.every(TICK_SLACK_MS, (cx) => {
+      if (this.unblockedUntil && Date.now() >= this.unblockedUntil) cx.notify();
       if (Date.now() - dispatchedAt < timing().pollMs - TICK_SLACK_MS / 2) return;
       dispatchedAt = Date.now();
       cx.spawn(dispatch);
@@ -1313,20 +1325,20 @@ export default class UsageQueue extends View {
 
   /** The map dialog, centered, at mapDialogSize. Its props carry that size, so a change to the
    *  map can tell whether the dialog still fits it (see refitMap). */
-  openMap() {
-    const size = mapDialogSize(dependencyMap(data.jobs, data.state));
-    openOverlay({ mod: ID, kind: "dialog", width: size.w, height: size.h, props: { dialog: "map", size } });
+  openMap(activeChains = true) {
+    const size = mapDialogSize(dependencyMap(data.jobs, data.state, { activeChains }));
+    openOverlay({ mod: ID, kind: "dialog", width: size.w, height: size.h, props: { dialog: "map", size, activeChains } });
   }
 
   /** After a drop changes the map's shape (a column or row more or fewer), the dialog it's in
    *  opens again at the size that now fits it, as dialogs can't be resized. The new one opens
    *  before this one closes, so the map never leaves the screen. Nothing happens when the size
    *  is the same (both as big as the window allows, say). `p`: this dialog's props. */
-  refitMap(p) {
+  refitMap(p, activeChains = p.activeChains ?? true) {
     if (p.dialog !== "map" || !p.overlay) return;
-    const size = mapDialogSize(dependencyMap(data.jobs, data.state));
-    if (p.size && size.w === p.size.w && size.h === p.size.h) return;
-    openOverlay({ mod: ID, kind: "dialog", width: size.w, height: size.h, props: { dialog: "map", size } });
+    const size = mapDialogSize(dependencyMap(data.jobs, data.state, { activeChains }));
+    if (activeChains === (p.activeChains ?? true) && p.size && size.w === p.size.w && size.h === p.size.h) return;
+    openOverlay({ mod: ID, kind: "dialog", width: size.w, height: size.h, props: { dialog: "map", size, activeChains } });
     closeOverlay(p.overlay);
   }
 
@@ -1364,28 +1376,18 @@ export default class UsageQueue extends View {
       .when(Boolean(pause), (el) => el.child(pause));
   }
 
-  jobRow(t, job, { launch, wait, slots } = {}) {
+  jobRow(t, job, { launch, queued }) {
     const s = jobState(job.id);
-    const allocation = launch ? null : allocationFor(job, data.state);
-    const j = launch ? null : jobLight(job);
+    const { allocation, wait, judgement: j, busy, status, unblocked } = queued ?? {};
     const waitText = wait ? `Waits for ${wait.job.title}, which ${wait.why}.` : "";
-    let right = null;
-    if (allocation) {
-      const busy = running.launches.has(job.id) || running.allocations.has(job.id);
-      const auto = allocation.auto;
+    const detail = Boolean(wait || allocation || unblocked);
+    let right;
+    if (allocation && !busy) {
       const red = j.light === "red";
-      const holder = auto && !wait && !red && !data.state.paused ? slotHolder(job, slots) : null;
-      const opens = red ? whenOpen(j) : "";
-      right = busy
-        ? div().flex_none().text_size(11.5).text_color(t.muted).child(running.launches.has(job.id) ? "Launching…" : "Saving…")
-        : auto
-          ? rowButton(t, `auto-${job.id}`, data.state.paused ? "Paused" : wait ? "Auto after" : holder ? "Auto in line"
-            : red ? (opens ? `Auto ${opens}` : "Auto · no allowance") : "Auto now", true,
-            holder ? `${inLineText(holder)} Now: ${j.reason}\nClick to cancel.`
-              : `Launches by itself ${wait ? `once ${wait.job.title} is finished and ` : "when "}there's allowance${data.state.paused ? " (scheduled launches are paused)" : ""}.${wait ? ` ${waitText}` : ""} Now: ${j.reason}\nClick to cancel.`,
+      right = allocation.auto
+          ? rowButton(t, `auto-${job.id}`, "Auto on", true, `${status.tip}\nClick to cancel Auto.`,
             (cx) => cx.spawn(async () => setAuto(job, false)), true)
           : h_flex().gap(4).flex_none()
-            .when(red && !wait, (el) => el.child(div().mr(2).text_size(11).text_color(t.muted).child("No allowance")))
             .child(rowButton(t, `auto-${job.id}`, "Auto", true, data.state.paused
               ? "Schedule this job for when Auto resumes."
               : wait
@@ -1393,16 +1395,11 @@ export default class UsageQueue extends View {
               : red ? `Launch by itself when there's allowance. Now: ${j.reason}`
                 : `There's allowance now, so this launches now, like Launch now (${LIGHT_WORD[j.light]}: ${j.reason}).`,
             (cx) => autoLaunch(job, cx)))
-            .child(rowButton(t, `launch-${job.id}`, "Launch now", !red && !wait,
-              wait ? waitText : red ? `Not yet: ${j.reason}`
+            .when(!wait, (el) => el.child(rowButton(t, `launch-${job.id}`, "Launch now", !red,
+              red ? `Not yet: ${j.reason}`
                 : `Start now, even if another job is using the same agent (ignores Auto's one-job-per-agent limit). ${LIGHT_WORD[j.light]}: ${j.reason}`,
-              (cx) => requestLaunch(job, cx)));
-    } else if (!launch) {
-      const est = currentVersion(job, running.estimates.get(job.id));
-      right = est && !est.failed
-        ? div().flex_none().text_size(11.5).text_color(t.muted).child("Estimating…")
-        : div().flex_none().text_size(11.5).text_color(t.dim).child("Needs allocation");
-    } else {
+              (cx) => requestLaunch(job, cx))));
+    } else if (launch) {
       const w = s.launched?.pr;
       const finished = launch.group === "completed";
       const problems = problemsOf(s, finished);
@@ -1422,30 +1419,31 @@ export default class UsageQueue extends View {
               await removeJob(job.id);
             }
           })).text_color(t.ansi1)));
+    } else if (!detail || (!allocation && wait && !busy)) {
+      right = div().flex_none().text_size(11.5).text_color(t.dim).child(wait ? "Needs allocation" : status.text);
     }
+    const light = j ?? (!launch && jobLight(job));
     const tip = launch
       ? [job.title, launch.text, routeText(s.launched.route), `${s.launched.branch} from ${baseText(s.launched.base)}`,
         launch.group !== "completed" ? brakeStatus(s.launched) : "", s.launched.stopped?.reason,
         s.launched.braked?.reason, s.launched.pr?.error].filter(Boolean).join("\n")
-      : [job.title, allocation ? routeText(allocation.route) : "Needs allocation", `${LIGHT_WORD[j.light]}: ${j.reason}`, waitText]
+      : [job.title, status.text, status.tip !== status.text && status.tip,
+        allocation && routeText(allocation.route), `${LIGHT_WORD[light.light]}: ${light.reason}`, unblocked && `Just unblocked · ${unblocked.job.title} finished`]
         .filter(Boolean).join("\n");
-    return h_flex().id(`job-${launch ? "launched" : "queued"}-${job.id}`).h(28).px(8).gap(8).flex_none().items_center().rounded(7)
-      .cursor_pointer().hover((st) => st.bg(t.hover)).tooltip(tip)
-      .on_click(() => this.openJob(job.id))
-      .child(this.rowTitle(t, job, launch?.group === "completed", wait))
+    const firstLine = h_flex().h(28).w_full().gap(8).items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5)
+        .text_color(launch?.group === "completed" ? t.muted : t.foreground).child(job.title))
       .when(!launch && problemsOf(s).length > 0, (el) => el.child(div().id(`warn-${job.id}`).text_size(11).text_color(t.muted)
         .tooltip(problemsOf(s).map((p) => p.message).join("\n")).child("⚠")))
-      .child(right);
-  }
-
-  /** A row's title, and "· after <job>" beside it on the same line for a job that's waiting. Both
-   *  shrink and end in "…" when the row is short of room. */
-  rowTitle(t, job, finished, wait) {
-    const title = div().min_w(0).truncate().text_size(12.5).text_color(finished ? t.muted : t.foreground).child(job.title);
-    if (!wait) return title.flex_1();
-    return h_flex().flex_1().min_w(0).gap(4).items_center()
-      .child(title)
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`· after ${wait.job.title}`));
+      .when(Boolean(right), (el) => el.child(right));
+    return v_flex().id(`job-${launch ? "launched" : "queued"}-${job.id}`).px(8).flex_none().rounded(7)
+      .cursor_pointer().hover((st) => st.bg(t.hover)).tooltip(tip)
+      .on_click(() => this.openJob(job.id))
+      .child(firstLine)
+      .when(detail, (el) => el.child(div().id(`queue-status-${job.id}`).pb(4).min_w(0).truncate()
+        .text_size(11.5).text_color(LIGHT[status.tone] ?? t[status.tone]).child(status.text)))
+      .when(Boolean(unblocked), (el) => el.child(div().id(`unblocked-${job.id}`).pb(4).min_w(0).truncate()
+        .text_size(11.5).text_color(t.accent).tooltip(`${unblocked.job.title} finished`).child("Just unblocked")));
   }
 
   renderSidebar(t) {
@@ -1480,13 +1478,17 @@ export default class UsageQueue extends View {
       for (const { job, launch } of jobs) rows.push(this.jobRow(t, job, { launch }));
     }
 
-    // Ready jobs keep the queue's order; waiting ones go newest first, so the oldest is at the bottom.
+    // Jobs without blockers keep the queue's order. Show the newest dependency waits first.
     const queued = [], waiting = new Map();
-    const slots = busySlots();
+    const display = queueDisplay();
+    this.unblockedUntil = null;
     for (const job of lists.queued) {
-      const wait = blockedBy(job, data.jobs, data.state);
-      if (wait) waiting.set(job, wait);
-      else queued.push(this.jobRow(t, job, { slots }));
+      const current = display(job);
+      if (current.unblocked && (!this.unblockedUntil || current.unblocked.until < this.unblockedUntil)) {
+        this.unblockedUntil = current.unblocked.until;
+      }
+      if (current.wait) waiting.set(job, current);
+      else queued.push(this.jobRow(t, job, { queued: current }));
     }
     if (queued.length) rows.push(heading("queued", "Queued"), ...queued);
     const showPause = hasScheduled() || lists.launched.some((job) => jobState(job.id).launched.braked && canBrake(jobState(job.id)));
@@ -1497,12 +1499,7 @@ export default class UsageQueue extends View {
       .child(data.state.paused ? "Paused · resume" : "Pause auto");
     if (waiting.size) {
       rows.push(heading("waiting", "Waiting for another job"));
-      for (const job of newestFirst([...waiting.keys()])) rows.push(this.jobRow(t, job, { wait: waiting.get(job) }));
-      if (waiting.size > 1) {
-        rows.push(div().id("waiting-order").px(8).pb(2).flex_none().text_size(10.5).text_color(t.dim)
-          .tooltip("The oldest waiting job is directly above. Jobs can launch once their dependencies finish and allowance is available.")
-          .child("↑ Next to be launched"));
-      }
+      for (const job of newestFirst([...waiting.keys()])) rows.push(this.jobRow(t, job, { queued: waiting.get(job) }));
     }
     for (const p of data.problems) {
       rows.push(div().id(`problem-${p.id}`).h(24).px(8).flex_none().truncate().text_size(12).text_color(t.muted)
@@ -1527,9 +1524,9 @@ export default class UsageQueue extends View {
    *  A waiting job's card can be dragged onto another job (see renderMap). `look`: `ghost` for
    *  the copy that follows the pointer, `faded` for the card being dragged and jobs it can't
    *  wait for, `target` for the job it would wait for if dropped now. */
-  mapNode(t, node, x, y, look = {}) {
+  mapNode(t, node, x, y, display, look = {}) {
     const { job, stage } = node;
-    const { text, color } = mapStatus(t, node);
+    const { text, tip = text, color } = mapStatus(t, node, display);
     const movable = stage === "waiting";
     const card = h_flex().id(`${look.ghost ? "map-ghost" : "map"}-${job.id}`).absolute().left(x).top(y).w(MAP.w).h(MAP.h)
       .rounded(8).border_1().overflow_hidden()
@@ -1542,7 +1539,7 @@ export default class UsageQueue extends View {
     if (look.ghost) return card.opacity(0.92).shadow_lg();
     return card.when(look.faded, (el) => el.opacity(0.35))
       .cursor_pointer().hover((s) => s.bg(look.target ? t.selected : t.hover))
-      .tooltip(`${job.title}\n${text}\nClick to open.${movable ? " Drag onto a job to wait for it, or onto Remove dependency to wait for nothing." : ""}`)
+      .tooltip(`${job.title}\n${tip}\nClick to open.${movable ? " Drag onto a job to wait for it, or onto Remove dependency to wait for nothing." : ""}`)
       // A drag ends with a release, which can also count as a click on the card it started on.
       .on_click(() => { if (!this.mapDragged()) this.openJob(job.id); })
       .when(movable, (el) => el.on_mouse_down("left", (e) => {
@@ -1616,7 +1613,9 @@ export default class UsageQueue extends View {
 
   renderMap(t) {
     const p = props();
-    const map = dependencyMap(data.jobs, data.state);
+    const activeChains = p.activeChains ?? true;
+    const map = dependencyMap(data.jobs, data.state, { activeChains });
+    const display = queueDisplay();
     const { x, y, width, height } = mapGeometry(map);
     const spotOf = new Map(map.nodes.map((n) => [n.job.id, { x: x(n.col), y: y(n.row) }]));
     const hit = (at) => map.nodes.find((n) => {
@@ -1653,8 +1652,7 @@ export default class UsageQueue extends View {
       const s = MAP_STAGES[b.stage];
       const els = [v_flex().id(`band-${b.stage}`).absolute().left(MAP.pad).top(top).w(MAP.gutter - 8).h(MAP.h).justify_center()
         .tooltip(s.tip)
-        .child(div().text_size(11.5).font_medium().text_color(s.color(t)).child(s.word))
-        .when(b.stage === "waiting" && b.to > b.from, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("later ↑ · sooner ↓")))];
+        .child(div().text_size(11.5).font_medium().text_color(s.color(t)).child(s.word))];
       if (i < map.bands.length - 1) {
         els.push(div().absolute().left(MAP.pad).top(top - MAP.rowGap / 2).w(width - MAP.pad * 2).h(1).bg(t.border));
       }
@@ -1676,12 +1674,12 @@ export default class UsageQueue extends View {
       ? div().id("map-canvas").relative().flex_none().w(width).h(height)
         .children(bands)
         .children(this.mapEdges(t, edges))
-        .children(map.nodes.map((n) => this.mapNode(t, n, x(n.col), y(n.row), !dragged ? {} : {
+        .children(map.nodes.map((n) => this.mapNode(t, n, x(n.col), y(n.row), display, !dragged ? {} : {
           faded: n === dragged || refused.has(n.job.id),
           target: changing && verdict.after === n.job.id,
         })))
         .children(this.mapEdges(t, preview))
-        .when(dragged, (el) => el.child(this.mapNode(t, dragged, ghost.x, ghost.y, { ghost: true })))
+        .when(dragged, (el) => el.child(this.mapNode(t, dragged, ghost.x, ghost.y, display, { ghost: true })))
         .on_window_mouse_move((e, cx) => {
           const drag = this.drag;
           if (!drag) return;
@@ -1705,13 +1703,14 @@ export default class UsageQueue extends View {
           if (target !== undefined) this.dropOnMap(cx, drag, target);
           cx.notify();
         })
-      : div().p(MAP.pad).text_size(12).text_color(t.dim).child(data.loaded ? "No jobs yet. Click + to add one." : "Loading…");
+      : div().p(MAP.pad).text_size(12).text_color(t.dim).child(!data.loaded ? "Loading…"
+        : data.jobs.length ? "No active dependency chains. Open All jobs to connect jobs." : "No jobs yet. Click + to add one.");
 
     // The line under the title: how to use the map, or what a drop would do now.
     const title = dragged?.job.title;
     const waits = dragged ? waitFor(dragged.job, data.state) : null;
     const hint = !dragged
-      ? this.mapNote ?? { text: "Each job sits above the job it waits for. Click a job to open it. Drag a waiting job onto another to make it wait for that one (onto one that waits for it, to swap their order), or onto Remove dependency, shown at the top of the map while you drag, to wait for nothing.", color: t.dim }
+      ? this.mapNote ?? { text: "Click a job to open it. Drag a queued job onto another to change its prerequisite, or onto Remove dependency to clear it. Drop onto a follow-up to reorder the chain.", color: t.dim }
       : over === undefined ? { text: `Drop ${title} on a job to make it wait for that one${waits ? ", or on Remove dependency at the top of the map to make it wait for nothing" : ""}. Anywhere else, nothing changes.`, color: t.dim }
       : verdict?.refused ? { text: verdict.refused, color: LIGHT.yellow }
       : over === null && !verdict ? { text: `${title} doesn't wait for anything: there's no dependency to remove.`, color: t.dim }
@@ -1735,7 +1734,10 @@ export default class UsageQueue extends View {
         .child(div().flex_1().min_h(0).relative()
           .child(div().id("map-scroll").size_full().overflow_scroll().child(canvas))
           .child(Scrollbar.new("map-scroll").mode("always").absolute().inset_0())))
-      .child(h_flex().pt(12).items_center()
+      .child(h_flex().pt(12).gap(6).items_center()
+        .child(chip(t, "map-active-chains", "Active chains", activeChains, () => this.refitMap(p, true), "Show active dependency chains and their prerequisites."))
+        .child(chip(t, "map-all-jobs", `All jobs (${data.jobs.length})`, !activeChains, () => this.refitMap(p, false),
+          "Show the full queue, including independent jobs you can drag onto or connect."))
         .child(div().flex_1())
         .child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
   }
@@ -2188,13 +2190,9 @@ export default class UsageQueue extends View {
         .child(div().text_size(11.5).text_color(t.dim).child(selectable("route-size", SIZE_LABEL[route.size] ?? "Medium"))));
       body.push(div().pt(4).text_size(12).text_color(t.muted).child(selectable("route-judgement", `${LIGHT_WORD[status.light]}: ${status.reason}`)));
       if (!launched && allocation.auto) {
-        body.push(div().pt(8).text_size(12).text_color(t.accent).child(selectable("auto-note", data.state.paused
-          ? "Auto: scheduled launches are paused."
-          : wait ? `Auto: launches by itself once ${wait.job.title} is finished and there's allowance.`
-          : status.light === "red"
-            ? `Auto: launches by itself when there's allowance${whenOpen(status) ? ` (next reset ${whenOpen(status)})` : ""}.`
-            : slotHolder(job) ? `Auto: ${inLineText(slotHolder(job))}`
-            : "Auto: launches within a minute.")));
+        const auto = queueDisplay()(job, wait).status;
+        body.push(div().pt(8).text_size(12).text_color(t.accent)
+          .child(selectable("auto-note", auto.text === auto.tip ? auto.text : `${auto.text}\n${auto.tip}`)));
       }
       if (launched) {
         body.push(div().pt(4).text_size(12).text_color(t.muted)

@@ -2,7 +2,7 @@
 // waiting ones, furthest from running at the top. Each job sits above the job it waits for.
 // Pure: jobs and state in, positions and edges out.
 
-import { canWaitFor, classify, isFinished, waitFor } from "./queue.js";
+import { blockedBy, canWaitFor, classify, isFinished, waitFor } from "./queue.js";
 
 /** Where a job is: "working" (launched, not finished), "waiting" (not launched) or "done"
  *  (launched and finished: merged, its agent done, or marked finished). */
@@ -31,10 +31,10 @@ const STAGE_RANK = { working: 0, waiting: 1, done: 2 };
  * bands: [{ stage, from, to }] } with `bands` holding each non-empty band's rows (from ≤ row ≤ to)
  * and `met` when the job waited for is finished.
  */
-export function dependencyMap(jobs, state) {
+export function dependencyMap(jobs, state, { activeChains = false } = {}) {
   const { queued, launched } = classify(jobs, state);
   const launchedIds = new Set(launched.map((j) => j.id));
-  const order = [...launched, ...queued];
+  let order = [...launched, ...queued];
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const stage = new Map(jobs.map((j) => [j.id, stageOf(j, launchedIds, state)]));
   const parent = new Map();
@@ -51,6 +51,17 @@ export function dependencyMap(jobs, state) {
       seen.add(up);
       id = up;
     }
+  }
+  if (activeChains) {
+    // Keep active jobs with a dependency and the ancestors that explain their wait.
+    // A missing prerequisite is still an active wait even though it has no card.
+    const visible = new Set();
+    for (const job of order) {
+      if (stage.get(job.id) === "done") continue;
+      if (!parent.has(job.id) && !blockedBy(job, jobs, state)?.missing) continue;
+      for (let id = job.id; id && !visible.has(id); id = parent.get(id)) visible.add(id);
+    }
+    order = order.filter((job) => visible.has(job.id));
   }
   const children = new Map();
   for (const job of order) {

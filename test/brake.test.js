@@ -79,7 +79,7 @@ describe("allowance brake", () => {
     const b = { ...job("b"), after: "a" };
     const state = { jobs: { a: { launched: run("a", { braked: braked(), finishedAt: now }) } } };
     expect(isFinished(state.jobs.a)).toBe(false);
-    expect(blockedBy(b, [a, b], state)).toEqual({ job: a, why: "is braked" });
+    expect(blockedBy(b, [a, b], state)).toEqual({ job: a, why: "is braked", label: "Braked" });
     state.jobs.a.launched.markedFinishedAt = now;
     expect(blockedBy(b, [a, b], state)).toBe(null);
   });
