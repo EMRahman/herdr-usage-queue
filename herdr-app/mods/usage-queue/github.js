@@ -48,8 +48,11 @@ async function json(cwd, args) {
 // GraphQL can fail even when REST authentication works. Preserve GitHub's merged
 // state explicitly: REST reports merged pull requests as closed.
 function restView(pr) {
-  return { state: pr.merged_at ? "MERGED" : pr.state.toUpperCase(), url: pr.html_url, headRefOid: pr.head?.sha };
+  return { state: pr.merged_at ? "MERGED" : pr.state.toUpperCase(), url: pr.html_url,
+    headRefOid: pr.head?.sha, mergedAt: pr.merged_at };
 }
+
+const mergeTime = (view) => Date.parse(view?.mergedAt ?? "") || null;
 
 async function viewPR(cwd, number, fields) {
   try {
@@ -83,18 +86,19 @@ export async function findPR(cwd, branch) {
 export async function fetchPR(cwd, number) {
   const api = (path) => json(cwd, ["api", `repos/{owner}/{repo}/${path}?per_page=100`]);
   const [view, reactions, issueComments, reviews, inline] = await Promise.all([
-    viewPR(cwd, number, "state,url"),
+    viewPR(cwd, number, "state,url,mergedAt"),
     api(`issues/${number}/reactions`),
     api(`issues/${number}/comments`),
     api(`pulls/${number}/reviews`),
     api(`pulls/${number}/comments`),
   ]);
-  return readPR({ view, reactions, issueComments, reviews, inline });
+  return { ...readPR({ view, reactions, issueComments, reviews, inline }), mergedAt: mergeTime(view) };
 }
 
-/** Just the PR's state: "OPEN", "MERGED" or "CLOSED". */
-export async function prState(cwd, number) {
-  return (await viewPR(cwd, number, "state"))?.state ?? "OPEN";
+/** The PR's state and when it merged, without fetching reviews. */
+export async function prResolution(cwd, number) {
+  const view = await viewPR(cwd, number, "state,mergedAt");
+  return { state: view?.state ?? "OPEN", mergedAt: mergeTime(view) };
 }
 
 /** The PR's state and head commit: { state, headRefOid }. */

@@ -21,7 +21,7 @@ import { agentOf, estimatorEffort, launchArgv, mergeCatalog, modelOf, PERMISSION
 import { cleanUpMerged, cleanupEntry } from "./cleanup.js";
 import { SIZES, SIZE_TEXT } from "./estimate.js";
 import { dependencyMap, mapDrop } from "./graph.js";
-import { fetchPR, findPR, mergePR, myLogin, prHead, prState, rateLimit } from "./github.js";
+import { fetchPR, findPR, mergePR, myLogin, prHead, prResolution, rateLimit } from "./github.js";
 import { problemsOf, stoppedReason } from "./problems.js";
 import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.js";
 import { buildEstimatePrompt, jobTask, launchJob, runEstimate } from "./launch.js";
@@ -33,7 +33,7 @@ import {
 } from "./queue.js";
 import { activeRepos, mainCheckout } from "./repos.js";
 import { judgeAll, LIGHT_WORD, MIN_HEADROOM, MIN_HEADROOM_CHOICES, minHeadroomOf, RESERVE, RESERVE_CHOICES, reserveOf } from "./rule.js";
-import { queuedStatus, sidebarLaunch } from "./sidebar.js";
+import { completionOrder, queuedStatus, sidebarLaunch, unblockedText } from "./sidebar.js";
 import { suggestTitle, titleChoices } from "./title.js";
 import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
@@ -651,13 +651,13 @@ async function watchPRs() {
       if (!current || current.at !== launched.at || !current.pr || PR_DONE.has(current.pr.phase)) continue;
       const step = reviewStep(pr, current.pr, me, idle && canSendRound(current), Boolean(current.braked || running.brakes.has(id)));
       if (step.action === "merged" || step.action === "closed") {
-        await patchWatch(id, { phase: step.action, changedAt: now });
+        await patchWatch(id, { phase: step.action, changedAt: step.action === "merged" ? pr.mergedAt : now });
         await record({ type: `pr-${step.action}`, job: id, number: w.number });
         if (step.action === "merged") await queueCleanup(job, launched, w.number);
       } else if (step.action === "merge") {
         try {
           const how = await mergePR(launched.folder, w.number);
-          await patchWatch(id, { phase: "merged", changedAt: now });
+          await patchWatch(id, { phase: "merged", changedAt: Date.now() });
           await record({ type: "pr-merged", job: id, number: w.number, how, by: "queue" });
           await queueCleanup(job, launched, w.number);
           notify({ title: `Merged PR #${w.number}: ${job.title}`, body: `It got a 👍 (${how}).`, level: "info" });
@@ -716,10 +716,10 @@ async function lateCheck(job, launched, w, now) {
   if (now - (polledAt.get(job.id) ?? 0) < timing().latePollMs - TICK_SLACK_MS) return;
   polledAt.set(job.id, now);
   try {
-    const state = await prState(launched.folder, w.number);
+    const { state, mergedAt } = await prResolution(launched.folder, w.number);
     if (state === "OPEN") return;
     const phase = state === "MERGED" ? "merged" : "closed";
-    await patchWatch(job.id, { phase, changedAt: now, error: undefined, sendFailed: undefined });
+    await patchWatch(job.id, { phase, changedAt: phase === "merged" ? mergedAt : now, error: undefined, sendFailed: undefined });
     await record({ type: `pr-${phase}`, job: job.id, number: w.number, late: true });
     if (phase === "merged") {
       await queueCleanup(job, launched, w.number);
@@ -1380,6 +1380,7 @@ export default class UsageQueue extends View {
     const s = jobState(job.id);
     const { allocation, wait, judgement: j, busy, status, unblocked } = queued ?? {};
     const waitText = wait ? `Waits for ${wait.job.title}, which ${wait.why}.` : "";
+    const cue = unblocked && unblockedText(jobState(unblocked.job.id));
     const detail = Boolean(wait || allocation || unblocked);
     let right;
     if (allocation && !busy) {
@@ -1411,24 +1412,18 @@ export default class UsageQueue extends View {
         .child(div().text_size(11.5).text_color(launch.group === "needsYou" ? t.foreground : t.muted)
           .when(launch.group === "needsYou", (el) => el.font_medium()).child(launch.text))
         .when(Boolean(launch.prUrl), (el) => el.child(rowButton(t, `open-pr-${job.id}`, "Open PR", true, launch.prUrl,
-          (cx) => cx.spawn(async () => exec("open", [launch.prUrl])))))
-        .when(finished, (el) => el.child(rowButton(t, `delete-${job.id}`, "Delete", true, `Delete ${job.title} from the queue`,
-          (cx) => cx.spawn(async () => {
-            const current = jobState(job.id);
-            if (jobById(job.id)?.hash === job.hash && current.launched?.hash === job.hash && isFinished(current)) {
-              await removeJob(job.id);
-            }
-          })).text_color(t.ansi1)));
+          (cx) => cx.spawn(async () => exec("open", [launch.prUrl])))));
     } else if (!detail || (!allocation && wait && !busy)) {
       right = div().flex_none().text_size(11.5).text_color(t.dim).child(wait ? "Needs allocation" : status.text);
     }
     const light = j ?? (!launch && jobLight(job));
     const tip = launch
-      ? [job.title, launch.text, routeText(s.launched.route), `${s.launched.branch} from ${baseText(s.launched.base)}`,
+      ? [job.title, launch.at == null ? launch.text : `${launch.text} · ${ago(launch.at)}`,
+        routeText(s.launched.route), `${s.launched.branch} from ${baseText(s.launched.base)}`,
         launch.group !== "completed" ? brakeStatus(s.launched) : "", s.launched.stopped?.reason,
         s.launched.braked?.reason, s.launched.pr?.error].filter(Boolean).join("\n")
       : [job.title, status.text, status.tip !== status.text && status.tip,
-        allocation && routeText(allocation.route), `${LIGHT_WORD[light.light]}: ${light.reason}`, unblocked && `Just unblocked · ${unblocked.job.title} finished`]
+        allocation && routeText(allocation.route), `${LIGHT_WORD[light.light]}: ${light.reason}`, cue && `${cue} (${unblocked.job.title})`]
         .filter(Boolean).join("\n");
     const firstLine = h_flex().h(28).w_full().gap(8).items_center()
       .child(div().flex_1().min_w(0).truncate().text_size(12.5)
@@ -1442,8 +1437,8 @@ export default class UsageQueue extends View {
       .child(firstLine)
       .when(detail, (el) => el.child(div().id(`queue-status-${job.id}`).pb(4).min_w(0).truncate()
         .text_size(11.5).text_color(LIGHT[status.tone] ?? t[status.tone]).child(status.text)))
-      .when(Boolean(unblocked), (el) => el.child(div().id(`unblocked-${job.id}`).pb(4).min_w(0).truncate()
-        .text_size(11.5).text_color(t.accent).tooltip(`${unblocked.job.title} finished`).child("Just unblocked")));
+      .when(Boolean(cue), (el) => el.child(div().id(`unblocked-${job.id}`).pb(4).min_w(0).truncate()
+        .text_size(11.5).text_color(t.accent).tooltip(`${cue} (${unblocked.job.title})`).child(cue)));
   }
 
   renderSidebar(t) {
@@ -1508,8 +1503,16 @@ export default class UsageQueue extends View {
     if (!rows.length && !groups.completed.length) rows.push(div().id("empty").px(8).py(4).text_size(12).text_color(t.dim)
       .child(data.loaded ? "Queue is empty. Click + to add a job." : "Loading…"));
     if (groups.completed.length) {
-      rows.push(heading("completed", "Completed"));
-      for (const { job, launch } of groups.completed.slice(0, 5)) rows.push(this.jobRow(t, job, { launch }));
+      const expanded = Boolean(this.showCompleted);
+      rows.push(h_flex().id("completed-disclosure").h(26).px(8).gap(5).flex_none().items_center()
+        .rounded(7).text_size(11).font_medium().text_color(t.muted).cursor_pointer()
+        .hover((st) => st.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { this.showCompleted = !expanded; cx.notify(); })
+        .child(div().flex_none().child(expanded ? "▾" : "▸"))
+        .child(div().min_w(0).truncate().child(`Recently completed (${groups.completed.length})`)));
+      if (expanded) {
+        for (const { job, launch } of completionOrder(groups.completed)) rows.push(this.jobRow(t, job, { launch }));
+      }
     }
     return v_flex().id("root")
       .size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
@@ -2260,8 +2263,12 @@ export default class UsageQueue extends View {
 
     const launching = running.launches.has(job.id);
     const busy = launching || running.brakes.has(job.id) || running.allocations.has(job.id) || running.deletions.has(job.id);
+    const finished = launched && isFinished(s);
     const footer = h_flex().pt(18).gap(8).items_center()
       .child(button(t, "delete", "Delete job", "danger", (_e, cx) => cx.spawn(async () => {
+        const current = jobState(job.id);
+        if (jobById(job.id)?.hash !== job.hash ||
+          (finished && (current.launched?.hash !== job.hash || !isFinished(current)))) return;
         await removeJob(job.id);
         closeOverlay(p.overlay);
       }), busy))
