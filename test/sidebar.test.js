@@ -1,5 +1,23 @@
 import { expect, test } from "bun:test";
-import { sidebarLaunch } from "../herdr-app/mods/usage-queue/sidebar.js";
+import { queuedStatus, sidebarLaunch } from "../herdr-app/mods/usage-queue/sidebar.js";
+
+test("the next Auto check requires an eligible scheduled job, with distinct holds and manual readiness", () => {
+  const eligible = { allocation: { auto: true }, judgement: { light: "green" }, due: true };
+  const label = (overrides) => queuedStatus({ ...eligible, ...overrides }).text;
+  expect(label()).toBe("Next Auto check");
+  expect(label({ due: false })).toBe("Auto · queued behind another job");
+  expect(label({ paused: true })).toBe("Auto paused");
+  expect(label({ holder: { title: "Running job" } })).toBe("Auto · slot occupied");
+  expect(label({ poolBusy: true })).toBe("Auto · pool busy");
+  expect(label({ settling: true })).toBe("Auto · pool settling");
+  expect(label({ judgement: { light: "red", headroom: 0 } })).toBe("Auto · at reserve");
+  expect(label({ judgement: { light: "red", headroom: 2 } })).toBe("Auto · below launch headroom");
+  expect(label({ judgement: { light: "red", headroom: 0, reading: "stale" } })).toBe("Auto · allowance unavailable");
+  expect(label({ allocation: { auto: false }, paused: true, holder: { title: "Running job" } })).toBe("Ready to launch manually");
+  expect(label({ allocation: null })).toBe("Needs allocation");
+  const wait = { job: { title: "long-missing-prerequisite-id" }, label: "Missing prerequisite", why: "isn't in the queue" };
+  expect(label({ wait })).toBe("Missing prerequisite · long-missing-prerequisite-id");
+});
 
 test("an approved review-mode PR stays actionable until it is merged or marked finished", () => {
   const url = "https://example.com/org/repo/pull/42";

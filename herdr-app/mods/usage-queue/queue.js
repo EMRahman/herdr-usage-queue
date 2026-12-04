@@ -322,8 +322,19 @@ export function waitFor(job, state) {
   return allocation?.after === undefined ? job.after : allocation.after;
 }
 
+const JUST_UNBLOCKED_MS = 90_000;
+
+/** A short-lived cue for a direct prerequisite that just finished. */
+export function recentlyUnblocked(job, jobs, state, now = Date.now()) {
+  const after = waitFor(job, state);
+  const prerequisite = after && after !== job.id ? jobs.find((candidate) => candidate.id === after) : null;
+  const at = prerequisite ? finishedAt(state.jobs?.[after]) : null;
+  const until = at === null ? 0 : at + JUST_UNBLOCKED_MS;
+  return at !== null && at <= now && now < until ? { job: prerequisite, until } : null;
+}
+
 /** The job this one waits for, if it isn't finished:
- *  { job, why }. A job deleted from the queue doesn't hold anything up. An id that was never in
+ *  { job, why, label }. A job deleted from the queue doesn't hold anything up. An id that was never in
  *  the queue (a typo in a job file, say) does, so the job doesn't launch early: it waits until
  *  that job turns up or you pick something else under "Wait for". */
 export function blockedBy(job, jobs, state, after = waitFor(job, state)) {
@@ -331,17 +342,22 @@ export function blockedBy(job, jobs, state, after = waitFor(job, state)) {
   const first = jobs.find((j) => j.id === after);
   if (!first) {
     if (state.deleted?.[after]) return null;
-    return { job: { id: after, title: after }, why: "isn't in the queue: no job file has that name", missing: true };
+    return { job: { id: after, title: after }, why: "isn't in the queue: no job file has that name", label: "Missing prerequisite", missing: true };
   }
   const entry = state.jobs?.[after];
   if (isFinished(entry)) return null;
   const w = entry?.launched?.pr;
-  const why = !entry?.launched ? "isn't launched yet"
-    : entry.launched.braked ? "is braked"
-    : w && w.mode !== "off"
-      ? w.phase === "needs-you" || w.phase === "closed" || w.phase === "ended" ? `stopped (${w.phase === "needs-you" ? "it needs you" : w.phase})` : "hasn't had its PR merged yet"
-      : "is still working";
-  return { job: first, why };
+  const reason = (why, label) => ({ job: first, why, label });
+  if (!entry?.launched) return reason("isn't launched yet", "Prerequisite queued");
+  if (entry.launched.braked) return reason("is braked", "Braked");
+  if (w && w.mode !== "off") {
+    if (w.phase === "needs-you") return reason("stopped (it needs you)", "PR needs attention");
+    if (w.phase === "closed") return reason("stopped (closed)", "PR closed");
+    if (w.phase === "ended") return reason("stopped (ended)", "PR watch stopped");
+    return reason("hasn't had its PR merged yet", "Waiting for PR merge");
+  }
+  if (entry.launched.stopped) return reason("has stopped", "Agent stopped");
+  return reason("is still working", "Prerequisite working");
 }
 
 /** Jobs this one can wait for: not finished, not itself, and not waiting on it (directly or
