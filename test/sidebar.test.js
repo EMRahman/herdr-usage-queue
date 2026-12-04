@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { queuedStatus, sidebarLaunch } from "../herdr-app/mods/usage-queue/sidebar.js";
+import { completionOrder, queuedStatus, sidebarLaunch, unblockedText } from "../herdr-app/mods/usage-queue/sidebar.js";
 
 test("the next Auto check requires an eligible scheduled job, with distinct holds and manual readiness", () => {
   const eligible = { allocation: { auto: true }, judgement: { light: "green" }, due: true };
@@ -26,7 +26,24 @@ test("an approved review-mode PR stays actionable until it is merged or marked f
   expect(sidebarLaunch({ launched }, status)).toEqual({ group: "needsYou", text: "Merge PR #42", prUrl: url });
   expect(sidebarLaunch({ launched: { ...launched, markedFinishedAt: 1 } }, status).group).toBe("completed");
   launched.pr.phase = "merged";
-  expect(sidebarLaunch({ launched }, status)).toEqual({ group: "completed", text: "Merged #42" });
+  expect(sidebarLaunch({ launched }, status)).toEqual({ group: "completed", text: "Merged #42", at: null });
+});
+
+test("completion history uses finish time and keeps undated jobs in launch order at the end", () => {
+  const entries = [
+    { at: 40, pr: { mode: "review", phase: "merged", number: 41 } },
+    { at: 30, finishedAt: 50 },
+    { at: 20, pr: { mode: "review", phase: "merged", number: 42, changedAt: 70 } },
+    { at: 10, markedFinishedAt: 60, pr: { mode: "review", phase: "approved", number: 43 } },
+    { at: 5, pr: { mode: "review", phase: "merged", number: 44 } },
+  ].map((launched) => ({ launched }));
+  const rows = entries.map((entry) => ({ launch: sidebarLaunch(entry, () => { throw new Error("No live agent needed"); }) }));
+  expect(completionOrder(rows).map(({ launch }) => launch.text)).toEqual([
+    "Merged #42", "Marked finished", "Agent finished", "Merged #41", "Merged #44",
+  ]);
+  expect(entries.slice(1, 4).map(unblockedText)).toEqual([
+    "Unblocked · agent finished", "Unblocked by PR #42", "Unblocked · marked finished",
+  ]);
 });
 
 test("active work, an allowance pause and passive review have distinct sidebar states", () => {
