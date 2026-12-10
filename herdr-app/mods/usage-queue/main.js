@@ -56,6 +56,7 @@ const PR_LATE = new Set(["needs-you", "ended"]);
 const AGENT_START_MS = 60_000;
 const PR_MODE_TEXT = { off: "No PR", review: "Open a PR", merge: "PR + merge on 👍" };
 const BUSY_MS = 50_000;
+const CLEAR_UNDO_MS = 8_000;
 /** How long after typing in the prompt stops the title is suggested again. */
 const TITLE_AFTER_MS = 1_200;
 /** Shorter prompts don't say enough to name. */
@@ -97,7 +98,7 @@ let workers = 0;
 let reading = false;
 let dispatching = false;
 let archivePending = false;
-let lastArchived = [];
+let undoClear = null;
 /** The add form as last typed: { title, titleManual, prompt, repo, agents, priority }, or null. undefined
  *  until read from draft.json. */
 let draft = undefined;
@@ -903,16 +904,26 @@ function archiveTarget(job, run) {
   return { id: job.id, hash: job.hash, at: run.at, archivedAt: run.archivedAt };
 }
 
-async function changeArchive(jobs, archive) {
-  if (archivePending) return;
+async function changeArchive(jobs, archive, cx) {
+  if (archivePending || (!archive && (undoClear?.jobs !== jobs || undoClear.until <= Date.now()))) return;
   archivePending = true;
   changed();
   try {
     const result = await setJobArchive(jobs, archive);
     data.state = result.state;
-    if (archive && result.changed.length) lastArchived = result.changed;
+    if (archive && result.changed.length) {
+      const action = { jobs: result.changed, until: Date.now() + CLEAR_UNDO_MS };
+      undoClear = action;
+      cx.timer.after(CLEAR_UNDO_MS, () => {
+        if (undoClear !== action) return;
+        undoClear = null;
+        changed();
+      });
+    } else if (!archive) {
+      undoClear = null;
+    }
   } catch (e) {
-    notify({ title: archive ? "Couldn't archive jobs" : "Couldn't restore jobs", body: String(e?.message ?? e), level: "error" });
+    notify({ title: archive ? "Couldn't clear completed jobs" : "Couldn't undo clearing jobs", body: String(e?.message ?? e), level: "error" });
   } finally {
     archivePending = false;
     changed();
@@ -1408,8 +1419,7 @@ export default class UsageQueue extends View {
     const waitText = wait ? `Waits for ${wait.job.title}, which ${wait.why}.` : "";
     const cue = unblocked && unblockedText(jobState(unblocked.job.id));
     const detail = Boolean(wait || allocation || unblocked);
-    const archived = launch?.group === "archived";
-    const finished = archived || launch?.group === "completed";
+    const finished = launch?.group === "completed";
     let right;
     if (allocation && !busy) {
       const red = j.light === "red";
@@ -1442,9 +1452,9 @@ export default class UsageQueue extends View {
           (cx) => cx.spawn(async () => exec("open", [launch.prUrl])))))
         .when(finished, (el) => {
           const target = archiveTarget(job, s.launched);
-          return el.child(rowButton(t, `archive-${job.id}`, archived ? "Restore" : "Archive", !archivePending,
-            archived ? "Move this job back to Recently completed" : "Move this completed job to the archive",
-            (cx) => cx.spawn(() => changeArchive([target], !archived))));
+          return el.child(rowButton(t, `clear-${job.id}`, "Clear", !archivePending,
+            "Clear this completed job from the sidebar",
+            (cx) => cx.spawn((cx) => changeArchive([target], true, cx))));
         });
     } else if (!detail || (!allocation && wait && !busy)) {
       right = div().flex_none().text_size(11.5).text_color(t.dim).child(wait ? "Needs allocation" : status.text);
@@ -1492,11 +1502,11 @@ export default class UsageQueue extends View {
           .child(svg("mods/workspace-chrome/plus.svg").size(14)));
 
     const rows = [];
-    const groups = { needsYou: [], running: [], pending: [], completed: [], archived: [] };
+    const groups = { needsYou: [], running: [], pending: [], completed: [] };
     for (const job of lists.launched) {
       const entry = jobState(job.id);
       const launch = sidebarLaunch(entry, (run) => running.reviews.has(job.id) ? "working" : jobAgent(run).status);
-      groups[launch.group].push({ job, launch, run: entry.launched });
+      if (launch.group !== "archived") groups[launch.group].push({ job, launch, run: entry.launched });
     }
     const heading = (id, label) => div().id(`${id}-head`).px(8).pt(4).pb(2).flex_none()
       .truncate().text_size(11).font_medium().text_color(t.muted).child(label);
@@ -1534,38 +1544,31 @@ export default class UsageQueue extends View {
       rows.push(div().id(`problem-${p.id}`).h(24).px(8).flex_none().truncate().text_size(12).text_color(t.muted)
         .tooltip(`jobs/${p.id}.json: ${p.error}`).child(`${p.id}.json: ${p.error}`));
     }
-    if (!rows.length && !groups.completed.length && !groups.archived.length) rows.push(div().id("empty").px(8).py(4).text_size(12).text_color(t.dim)
+    const undo = undoClear?.until > Date.now() ? undoClear.jobs : null;
+    if (!rows.length && !groups.completed.length && !undo) rows.push(div().id("empty").px(8).py(4).text_size(12).text_color(t.dim)
       .child(data.loaded ? "Queue is empty. Click + to add a job." : "Loading…"));
-    const disclosure = (id, expanded, label, toggle) =>
-      h_flex().id(id).h(26).px(8).gap(5).min_w(0).flex_1().items_center()
-        .rounded(7).text_size(11).font_medium().text_color(t.muted).cursor_pointer()
-        .hover((st) => st.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { toggle(); cx.notify(); })
-        .child(div().flex_none().child(expanded ? "▾" : "▸"))
-        .child(div().min_w(0).truncate().child(label));
     if (groups.completed.length) {
       const targets = groups.completed.map(({ job, run }) => archiveTarget(job, run));
       rows.push(h_flex().pr(8).gap(4).flex_none().items_center()
-        .child(disclosure("completed-disclosure", this.showCompleted, `Recently completed (${targets.length})`,
-          () => { this.showCompleted = !this.showCompleted; }))
-        .child(rowButton(t, "archive-completed", "Archive completed", !archivePending,
-          "Move all recently completed jobs to the archive", (cx) => cx.spawn(() => changeArchive(targets, true)))));
+        .child(h_flex().id("completed-disclosure").h(26).px(8).gap(5).min_w(0).flex_1().items_center()
+          .rounded(7).text_size(11).font_medium().text_color(t.muted).cursor_pointer()
+          .hover((st) => st.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { this.showCompleted = !this.showCompleted; cx.notify(); })
+          .child(div().flex_none().child(this.showCompleted ? "▾" : "▸"))
+          .child(div().min_w(0).truncate().child(`Recently completed (${targets.length})`)))
+        .child(rowButton(t, "clear-completed", "Clear completed", !archivePending,
+          "Clear all recently completed jobs from the sidebar",
+          (cx) => cx.spawn((cx) => changeArchive(targets, true, cx)))));
       if (this.showCompleted) {
         for (const { job, launch } of completionOrder(groups.completed)) rows.push(this.jobRow(t, job, { launch }));
       }
     }
-    if (groups.archived.length) {
-      const archivedAt = new Map(groups.archived.map(({ job, run }) => [job.id, run.archivedAt]));
-      const undo = lastArchived.filter((job) => archivedAt.get(job.id) === job.archivedAt);
-      rows.push(h_flex().pr(8).gap(4).flex_none().items_center()
-        .child(disclosure("archive-disclosure", this.showArchive,
-          `${this.showArchive ? "Archive" : "View archive"} (${groups.archived.length})`, () => { this.showArchive = !this.showArchive; }))
-        .when(undo.length > 0, (el) => el.child(rowButton(t, "undo-archive", "Undo", !archivePending,
-          `Restore ${undo.length} ${undo.length === 1 ? "job" : "jobs"} just archived`,
-          (cx) => cx.spawn(() => changeArchive(undo, false))))));
-      if (this.showArchive) {
-        for (const { job, launch } of completionOrder(groups.archived)) rows.push(this.jobRow(t, job, { launch }));
-      }
+    if (undo) {
+      rows.push(h_flex().id("clear-feedback").h(26).px(8).gap(6).flex_none().items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted)
+          .child(`Cleared ${undo.length} ${undo.length === 1 ? "job" : "jobs"}`))
+        .child(rowButton(t, "undo-clear", "Undo", !archivePending, "Bring back the jobs just cleared",
+          (cx) => cx.spawn((cx) => changeArchive(undo, false, cx)))));
     }
     return v_flex().id("root")
       .size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
