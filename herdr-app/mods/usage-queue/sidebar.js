@@ -52,7 +52,7 @@ export function sidebarLaunch(entry, agentStatus, now = Date.now()) {
 
   if (isFinished(entry)) {
     const { text } = completion(run);
-    return { group: "completed", text, at: finishedAt(entry) };
+    return { group: run.archivedAt ? "archived" : "completed", text, at: finishedAt(entry) };
   }
   if (pr?.phase === "approved" && pr.mode === "review") return needsYou(`Merge PR${number}`);
   if (pr?.phase === "needs-you") return needsYou(`Check PR${number}`);

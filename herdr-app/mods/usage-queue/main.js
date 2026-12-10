@@ -38,7 +38,7 @@ import { suggestTitle, titleChoices } from "./title.js";
 import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
   deleteJob, ensureFolders, expandHome, hasProblem, loadCatalog, loadDraft, loadJobs, loadState, logPath, markStopped, paths,
-  pruneLogs, readPools, record, reportProblem, resolveProblem, rewriteJob, saveDraft, updateState, writeNewJob,
+  pruneLogs, readPools, record, reportProblem, resolveProblem, rewriteJob, saveDraft, setJobArchive, updateState, writeNewJob,
 } from "./store.js";
 import { ago, duration } from "./time.js";
 
@@ -96,6 +96,8 @@ const queue = [];
 let workers = 0;
 let reading = false;
 let dispatching = false;
+let archivePending = false;
+let lastArchived = [];
 /** The add form as last typed: { title, titleManual, prompt, repo, agents, priority }, or null. undefined
  *  until read from draft.json. */
 let draft = undefined;
@@ -884,13 +886,37 @@ async function runCleanups() {
  *  Its PR, if any, is still watched as before. */
 async function markFinished(job, on) {
   data.state = await updateState((s) => {
-    const launched = s.jobs[job.id]?.launched;
+    const entry = s.jobs[job.id];
+    const launched = entry?.launched;
     if (!launched) return;
     if (on) launched.markedFinishedAt = Date.now();
-    else delete launched.markedFinishedAt;
+    else {
+      delete launched.markedFinishedAt;
+      if (!isFinished(entry)) delete launched.archivedAt;
+    }
   });
   await record({ type: on ? "marked-finished" : "unmarked-finished", job: job.id });
   changed();
+}
+
+function archiveTarget(job, run) {
+  return { id: job.id, hash: job.hash, at: run.at, archivedAt: run.archivedAt };
+}
+
+async function changeArchive(jobs, archive) {
+  if (archivePending) return;
+  archivePending = true;
+  changed();
+  try {
+    const result = await setJobArchive(jobs, archive);
+    data.state = result.state;
+    if (archive && result.changed.length) lastArchived = result.changed;
+  } catch (e) {
+    notify({ title: archive ? "Couldn't archive jobs" : "Couldn't restore jobs", body: String(e?.message ?? e), level: "error" });
+  } finally {
+    archivePending = false;
+    changed();
+  }
 }
 
 /** A launched job without a PR is finished once its agent has worked and stopped (or is gone):
@@ -1382,6 +1408,8 @@ export default class UsageQueue extends View {
     const waitText = wait ? `Waits for ${wait.job.title}, which ${wait.why}.` : "";
     const cue = unblocked && unblockedText(jobState(unblocked.job.id));
     const detail = Boolean(wait || allocation || unblocked);
+    const archived = launch?.group === "archived";
+    const finished = archived || launch?.group === "completed";
     let right;
     if (allocation && !busy) {
       const red = j.light === "red";
@@ -1402,7 +1430,6 @@ export default class UsageQueue extends View {
               (cx) => requestLaunch(job, cx))));
     } else if (launch) {
       const w = s.launched?.pr;
-      const finished = launch.group === "completed";
       const problems = problemsOf(s, finished);
       const error = problems.length ? problems.map((p) => `${p.message}${p.count > 1 ? ` (×${p.count})` : ""}`).join("\n")
         : s.launched.braked?.error ?? w?.error;
@@ -1412,7 +1439,13 @@ export default class UsageQueue extends View {
         .child(div().text_size(11.5).text_color(launch.group === "needsYou" ? t.foreground : t.muted)
           .when(launch.group === "needsYou", (el) => el.font_medium()).child(launch.text))
         .when(Boolean(launch.prUrl), (el) => el.child(rowButton(t, `open-pr-${job.id}`, "Open PR", true, launch.prUrl,
-          (cx) => cx.spawn(async () => exec("open", [launch.prUrl])))));
+          (cx) => cx.spawn(async () => exec("open", [launch.prUrl])))))
+        .when(finished, (el) => {
+          const target = archiveTarget(job, s.launched);
+          return el.child(rowButton(t, `archive-${job.id}`, archived ? "Restore" : "Archive", !archivePending,
+            archived ? "Move this job back to Recently completed" : "Move this completed job to the archive",
+            (cx) => cx.spawn(() => changeArchive([target], !archived))));
+        });
     } else if (!detail || (!allocation && wait && !busy)) {
       right = div().flex_none().text_size(11.5).text_color(t.dim).child(wait ? "Needs allocation" : status.text);
     }
@@ -1420,14 +1453,14 @@ export default class UsageQueue extends View {
     const tip = launch
       ? [job.title, launch.at == null ? launch.text : `${launch.text} · ${ago(launch.at)}`,
         routeText(s.launched.route), `${s.launched.branch} from ${baseText(s.launched.base)}`,
-        launch.group !== "completed" ? brakeStatus(s.launched) : "", s.launched.stopped?.reason,
+        !finished ? brakeStatus(s.launched) : "", s.launched.stopped?.reason,
         s.launched.braked?.reason, s.launched.pr?.error].filter(Boolean).join("\n")
       : [job.title, status.text, status.tip !== status.text && status.tip,
         allocation && routeText(allocation.route), `${LIGHT_WORD[light.light]}: ${light.reason}`, cue && `${cue} (${unblocked.job.title})`]
         .filter(Boolean).join("\n");
     const firstLine = h_flex().h(28).w_full().gap(8).items_center()
       .child(div().flex_1().min_w(0).truncate().text_size(12.5)
-        .text_color(launch?.group === "completed" ? t.muted : t.foreground).child(job.title))
+        .text_color(finished ? t.muted : t.foreground).child(job.title))
       .when(!launch && problemsOf(s).length > 0, (el) => el.child(div().id(`warn-${job.id}`).text_size(11).text_color(t.muted)
         .tooltip(problemsOf(s).map((p) => p.message).join("\n")).child("⚠")))
       .when(Boolean(right), (el) => el.child(right));
@@ -1459,10 +1492,11 @@ export default class UsageQueue extends View {
           .child(svg("mods/workspace-chrome/plus.svg").size(14)));
 
     const rows = [];
-    const groups = { needsYou: [], running: [], pending: [], completed: [] };
+    const groups = { needsYou: [], running: [], pending: [], completed: [], archived: [] };
     for (const job of lists.launched) {
-      const launch = sidebarLaunch(jobState(job.id), (run) => running.reviews.has(job.id) ? "working" : jobAgent(run).status);
-      groups[launch.group].push({ job, launch });
+      const entry = jobState(job.id);
+      const launch = sidebarLaunch(entry, (run) => running.reviews.has(job.id) ? "working" : jobAgent(run).status);
+      groups[launch.group].push({ job, launch, run: entry.launched });
     }
     const heading = (id, label) => div().id(`${id}-head`).px(8).pt(4).pb(2).flex_none()
       .truncate().text_size(11).font_medium().text_color(t.muted).child(label);
@@ -1500,18 +1534,37 @@ export default class UsageQueue extends View {
       rows.push(div().id(`problem-${p.id}`).h(24).px(8).flex_none().truncate().text_size(12).text_color(t.muted)
         .tooltip(`jobs/${p.id}.json: ${p.error}`).child(`${p.id}.json: ${p.error}`));
     }
-    if (!rows.length && !groups.completed.length) rows.push(div().id("empty").px(8).py(4).text_size(12).text_color(t.dim)
+    if (!rows.length && !groups.completed.length && !groups.archived.length) rows.push(div().id("empty").px(8).py(4).text_size(12).text_color(t.dim)
       .child(data.loaded ? "Queue is empty. Click + to add a job." : "Loading…"));
-    if (groups.completed.length) {
-      const expanded = Boolean(this.showCompleted);
-      rows.push(h_flex().id("completed-disclosure").h(26).px(8).gap(5).flex_none().items_center()
+    const disclosure = (id, expanded, label, toggle) =>
+      h_flex().id(id).h(26).px(8).gap(5).min_w(0).flex_1().items_center()
         .rounded(7).text_size(11).font_medium().text_color(t.muted).cursor_pointer()
         .hover((st) => st.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { this.showCompleted = !expanded; cx.notify(); })
+        .on_click((_e, cx) => { toggle(); cx.notify(); })
         .child(div().flex_none().child(expanded ? "▾" : "▸"))
-        .child(div().min_w(0).truncate().child(`Recently completed (${groups.completed.length})`)));
-      if (expanded) {
+        .child(div().min_w(0).truncate().child(label));
+    if (groups.completed.length) {
+      const targets = groups.completed.map(({ job, run }) => archiveTarget(job, run));
+      rows.push(h_flex().pr(8).gap(4).flex_none().items_center()
+        .child(disclosure("completed-disclosure", this.showCompleted, `Recently completed (${targets.length})`,
+          () => { this.showCompleted = !this.showCompleted; }))
+        .child(rowButton(t, "archive-completed", "Archive completed", !archivePending,
+          "Move all recently completed jobs to the archive", (cx) => cx.spawn(() => changeArchive(targets, true)))));
+      if (this.showCompleted) {
         for (const { job, launch } of completionOrder(groups.completed)) rows.push(this.jobRow(t, job, { launch }));
+      }
+    }
+    if (groups.archived.length) {
+      const archivedAt = new Map(groups.archived.map(({ job, run }) => [job.id, run.archivedAt]));
+      const undo = lastArchived.filter((job) => archivedAt.get(job.id) === job.archivedAt);
+      rows.push(h_flex().pr(8).gap(4).flex_none().items_center()
+        .child(disclosure("archive-disclosure", this.showArchive,
+          `${this.showArchive ? "Archive" : "View archive"} (${groups.archived.length})`, () => { this.showArchive = !this.showArchive; }))
+        .when(undo.length > 0, (el) => el.child(rowButton(t, "undo-archive", "Undo", !archivePending,
+          `Restore ${undo.length} ${undo.length === 1 ? "job" : "jobs"} just archived`,
+          (cx) => cx.spawn(() => changeArchive(undo, false))))));
+      if (this.showArchive) {
+        for (const { job, launch } of completionOrder(groups.archived)) rows.push(this.jobRow(t, job, { launch }));
       }
     }
     return v_flex().id("root")

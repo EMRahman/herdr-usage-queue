@@ -15,7 +15,7 @@ import { appHome, exec, home, readTextFile, setShared, shared, writeTextFile } f
 import { mergeCatalog } from "./catalog.js";
 import { expiredLogs } from "./cleanup.js";
 import { clear, envSecrets, logEntry, problemEvent, raise, redact } from "./problems.js";
-import { finishedAt, readJob } from "./queue.js";
+import { allocationFor, finishedAt, isFinished, readJob } from "./queue.js";
 import { checkIn, CONSUMERS_KEY, contractUsable, poolsFromContract, poolsFromReport, WINDOWS_KEY } from "./rule.js";
 import { day } from "./time.js";
 
@@ -131,6 +131,26 @@ export async function deleteJob(id) {
     s.deleted = Object.fromEntries(Object.entries({ ...(s.deleted ?? {}), [id]: Date.now() })
       .sort((a, b) => b[1] - a[1]).slice(0, DELETED_KEPT));
   });
+}
+
+/** Archive or restore the selected completed runs in one write. The saved run and archive
+ * timestamp must still match what the user saw, including when undoing an archive. */
+export async function setJobArchive(jobs, archive) {
+  const now = Date.now();
+  let changed;
+  const state = await updateState((s) => {
+    changed = [];
+    for (const job of jobs) {
+      const entry = s.jobs[job.id];
+      const run = entry?.launched;
+      if (!run || run.hash !== job.hash || run.at !== job.at || run.archivedAt !== job.archivedAt ||
+          Boolean(run.archivedAt) === archive || !allocationFor(job, s) || !isFinished(entry)) continue;
+      if (archive) run.archivedAt = now;
+      else delete run.archivedAt;
+      changed.push({ ...job, archivedAt: run.archivedAt });
+    }
+  });
+  return { state, changed };
 }
 
 /** Saves one estimate run's prompt and output; resolves with the file's path. */

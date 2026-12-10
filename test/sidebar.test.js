@@ -46,6 +46,14 @@ test("completion history uses finish time and keeps undated jobs in launch order
   ]);
 });
 
+test("only completed launches appear in the archive", () => {
+  const archived = { at: 10, finishedAt: 20, archivedAt: 30 };
+  expect(sidebarLaunch({ launched: archived }, () => "idle")).toEqual({
+    group: "archived", text: "Agent finished", at: 20,
+  });
+  expect(sidebarLaunch({ launched: { ...archived, finishedAt: undefined } }, () => "working").group).toBe("running");
+});
+
 test("active work, an allowance pause and passive review have distinct sidebar states", () => {
   const url = "https://example.com/org/repo/pull/43";
   const launched = { pr: { mode: "merge", phase: "in-review", number: 43, url } };
