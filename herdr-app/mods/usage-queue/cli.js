@@ -431,7 +431,8 @@ const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance
             --model claude=sonnet --effort claude=medium   prefill the allocation (repeatable)
             --priority <1..>      1 = highest (default 3)
             --permissions default|plan|edit
-            --pr off|review|merge open a PR; review: address reviews; merge: and merge on 👍
+            --pr off|review|merge open a PR and address feedback from trusted reviewers
+                                  merge also merges on trusted approval or your own 👍
             --base remote|local|<branch>   what it starts from (default remote)
             --after <id>          wait for that job to finish first
             --auto                turn on Auto when you save the allocation
