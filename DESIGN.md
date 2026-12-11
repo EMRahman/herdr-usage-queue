@@ -218,7 +218,8 @@ more, and comes after v1.
   (`state.reserve`), minimum launch headroom (`state.minHeadroom`, default 5 points), and the
   timings in `timing.js` (`state.timing`: how often allowance and
   PRs are checked, the settle time, and how long quiet jobs, stopped PRs and cleanups are
-  kept at), saved in `state.json`. The other reserves keep their defaults.
+  kept at), plus the GitHub logins in `state.trustedReviewers`, saved in `state.json`. The other
+  reserves keep their defaults.
 
 ### 5. Brake
 
@@ -422,6 +423,18 @@ explicit profile requires a mapping for the selected agent.
   built, `maxMinutes` passes).
 - **History**: append-only JSONL per day:
   `queued → dispatched(pool, reason, readings) → running → done | failed | blocked | stopped | timedout`.
+
+### PR approval and feedback
+
+Only accounts listed under **Trusted reviewers** can approve with a 👍 reaction, an `APPROVED`
+review, or a PR comment saying “Didn't find any major issues.” Your own 👍 also counts. In
+`review` mode the queue reports approval for you to merge. In `merge` mode it merges on approval.
+The queue sends inline comments, change requests, and PR comments to the agent only from listed
+accounts. It excludes your own comments, inline replies, and Codex summaries and receipts.
+
+The default list is `chatgpt-codex-connector[bot]`. Settings accepts comma-separated GitHub
+logins and saves the list via `updateState`. Matching ignores case and includes the `[bot]` suffix.
+An empty list accepts only your own 👍 and sends no review feedback.
 
 ## Storage
 

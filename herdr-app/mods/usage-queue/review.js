@@ -1,10 +1,10 @@
 // After a launch: the pull request and its review rounds. Pure: GitHub's answers in, the next
 // step out. The queue polls GitHub itself (cheap) and messages the agent only when there's work.
 //
-// Approval ("👍"), any of: a 👍 reaction on the PR, an approving review, or a comment saying
-// "Didn't find any major issues" (Codex's review receipt). Feedback: inline review comments,
-// change requests, and other people's comments, minus your own (the agent posts as you) and
-// Codex's summary and receipts.
+// Only listed GitHub accounts can approve with a 👍 reaction, an approving review, or a comment
+// saying "Didn't find any major issues". Your own 👍 also counts. Feedback comes only from listed
+// accounts: inline review comments, change requests, and PR comments, excluding your own
+// comments (the agent posts as you) and Codex's summaries and receipts.
 
 export const MAX_ROUNDS = 3;
 const PR_MODES = ["off", "review", "merge"];
@@ -12,7 +12,7 @@ const NO_ISSUES = /didn['’]t find any major issues/i;
 const CODEX_SUMMARY = /codex-pull-request-review-summary/;
 
 /** The job file's "pr": "off" (default), "review" (open a PR and address reviews), or "merge"
- *  (and merge it on 👍). */
+ *  (and merge it on trusted approval or your own 👍). */
 export function prModeOf(raw) {
   return PR_MODES.includes(raw?.pr) ? raw.pr : "off";
 }
@@ -35,22 +35,25 @@ export function readPR({ view, reactions, issueComments, reviews, inline }) {
   };
 }
 
-/** When the PR last got a 👍, or 0. */
-export function approvedAt(pr) {
+const isTrusted = (user, trusted) => trusted.some((login) => login.toLowerCase() === user.toLowerCase());
+const isOwn = (user, me) => Boolean(me) && user.toLowerCase() === me.toLowerCase();
+
+/** When the PR last got an approval from an allowed account, or 0. */
+export function approvedAt(pr, me, trusted) {
   return Math.max(0,
-    ...pr.reactions.filter((r) => r.content === "+1").map((r) => r.at),
-    ...pr.reviews.filter((r) => r.state === "APPROVED").map((r) => r.at),
-    ...pr.issueComments.filter((c) => NO_ISSUES.test(c.body)).map((c) => c.at));
+    ...pr.reactions.filter((r) => r.content === "+1" && (isOwn(r.user, me) || isTrusted(r.user, trusted))).map((r) => r.at),
+    ...pr.reviews.filter((r) => r.state === "APPROVED" && isTrusted(r.user, trusted)).map((r) => r.at),
+    ...pr.issueComments.filter((c) => NO_ISSUES.test(c.body) && isTrusted(c.user, trusted)).map((c) => c.at));
 }
 
-/** Feedback not handled yet and not yours. */
-export function newFeedback(pr, me, handled) {
+/** Unhandled feedback from trusted accounts other than your own. */
+export function newFeedback(pr, me, trusted, handled) {
   const seen = new Set(handled ?? []);
-  const others = (x) => x.user !== me && !seen.has(x.id);
+  const eligible = (x) => !seen.has(x.id) && !isOwn(x.user, me) && isTrusted(x.user, trusted);
   return [
-    ...pr.inline.filter((c) => others(c) && !c.replyTo),
-    ...pr.reviews.filter((r) => others(r) && r.state === "CHANGES_REQUESTED" && r.body.trim()),
-    ...pr.issueComments.filter((c) => others(c) && !NO_ISSUES.test(c.body) && !CODEX_SUMMARY.test(c.body) && c.body.trim()),
+    ...pr.inline.filter((c) => eligible(c) && !c.replyTo),
+    ...pr.reviews.filter((r) => eligible(r) && r.state === "CHANGES_REQUESTED" && r.body.trim()),
+    ...pr.issueComments.filter((c) => eligible(c) && !NO_ISSUES.test(c.body) && !CODEX_SUMMARY.test(c.body) && c.body.trim()),
   ].sort((a, b) => a.at - b.at);
 }
 
@@ -58,17 +61,17 @@ export function newFeedback(pr, me, handled) {
  * The next step for a PR under review.
  * watch: { mode: "review" | "merge", rounds, handled, sentAt } (sentAt: when the last round went
  * to the agent, or 0). agentIdle: the agent can take a message now.
- * Returns { action, items }: "merged" / "closed" (it's over), "merge" (👍 in merge mode),
- * "approved" (👍 in review mode), "address" (send these items as the next round),
+ * Returns { action, items }: "merged" / "closed" (it's over), "merge" (approval in merge mode),
+ * "approved" (approval in review mode), "address" (send these items as the next round),
  * "needs-you" (new feedback after the last round), or "wait".
  */
-export function reviewStep(pr, watch, me, agentIdle, braked = false) {
+export function reviewStep(pr, watch, me, trusted, agentIdle, braked = false) {
   if (pr.state === "MERGED") return { action: "merged", items: [] };
   if (pr.state === "CLOSED") return { action: "closed", items: [] };
   if (braked) return { action: "wait", items: [] };
-  const items = newFeedback(pr, me, watch.handled);
-  const approved = approvedAt(pr);
-  // A 👍 counts once the latest round has been sent, and when nothing newer asks for changes.
+  const items = newFeedback(pr, me, trusted, watch.handled);
+  const approved = approvedAt(pr, me, trusted);
+  // Approval counts once the latest round has been sent, and when no newer feedback asks for changes.
   if (approved && approved > (watch.sentAt ?? 0) && !items.some((x) => x.at > approved)) {
     return { action: watch.mode === "merge" ? "merge" : "approved", items: [] };
   }
@@ -97,7 +100,7 @@ export function roundMessage({ round, number, url, branch, items, mode }) {
     ...lines,
     "",
     `Fix what's right, and reply on the PR to anything you disagree with. Commit and push to ${branch},`,
-    `then comment "@codex review" on the PR.${mode === "merge" ? " Don't merge it: the queue merges it on a 👍." : " Don't merge it."}`,
+    `then comment "@codex review" on the PR. Don't merge it.${mode === "merge" ? " The queue merges it on approval from a trusted reviewer or the user's own 👍." : ""}`,
   ].join("\n");
 }
 
@@ -122,6 +125,6 @@ export function prInstructions({ branch, baseBranch, mode }) {
     "---",
     `When the work is done: commit it, push branch ${branch}, and open a pull request${baseBranch ? ` against ${baseBranch}` : ""}`,
     "with `gh pr create`, with a clear title and a short summary of what changed and how you checked it.",
-    `Then stop: don't merge it${mode === "merge" ? " (the queue merges it on a 👍)" : ""}. If reviewers comment, you'll get them here.`,
+    `Then stop: don't merge it${mode === "merge" ? " (the queue merges it on approval from a trusted reviewer or the user's own 👍)" : ""}. Review feedback from trusted accounts will arrive here.`,
   ].join("\n");
 }

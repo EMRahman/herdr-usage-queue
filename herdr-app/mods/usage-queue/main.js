@@ -41,6 +41,7 @@ import {
   pruneLogs, readPools, record, reportProblem, resolveProblem, rewriteJob, saveDraft, setJobArchive, updateState, writeNewJob,
 } from "./store.js";
 import { ago, duration } from "./time.js";
+import { trustedReviewersOf } from "./trusted-reviewers.js";
 
 const ID = "usage-queue";
 const REVISION = `${ID}.revision`;
@@ -54,7 +55,7 @@ const PR_DONE = new Set(["merged", "closed", "needs-you", "ended"]);
 const PR_LATE = new Set(["needs-you", "ended"]);
 /** How long a launched agent has to show up before its absence is worth a notice. */
 const AGENT_START_MS = 60_000;
-const PR_MODE_TEXT = { off: "No PR", review: "Open a PR", merge: "PR + merge on 👍" };
+const PR_MODE_TEXT = { off: "No PR", review: "Open a PR", merge: "PR + merge on approval" };
 const BUSY_MS = 50_000;
 const CLEAR_UNDO_MS = 8_000;
 /** How long after typing in the prompt stops the title is suggested again. */
@@ -652,7 +653,8 @@ async function watchPRs() {
       const me = await myLogin(launched.folder);
       const current = jobState(id).launched;
       if (!current || current.at !== launched.at || !current.pr || PR_DONE.has(current.pr.phase)) continue;
-      const step = reviewStep(pr, current.pr, me, idle && canSendRound(current), Boolean(current.braked || running.brakes.has(id)));
+      const step = reviewStep(pr, current.pr, me, trustedReviewersOf(data.state),
+        idle && canSendRound(current), Boolean(current.braked || running.brakes.has(id)));
       if (step.action === "merged" || step.action === "closed") {
         await patchWatch(id, { phase: step.action, changedAt: step.action === "merged" ? pr.mergedAt : now });
         await record({ type: `pr-${step.action}`, job: id, number: w.number });
@@ -1826,7 +1828,35 @@ export default class UsageQueue extends View {
 
   initSettings(cx) {
     loadIfNeeded(cx);
+    this.reviewerInput = InputState.new({ value: trustedReviewersOf(data.state).join(", "), placeholder: "Comma-separated GitHub logins" });
+    this.reviewersReady = data.loaded || checking();
+    if (!this.reviewersReady) {
+      cx.spawn(async (cx) => {
+        this.reviewerInput.set_value(trustedReviewersOf(await loadState()).join(", "));
+        this.reviewersReady = true;
+        cx.notify();
+      });
+    }
     if (!checking()) this.readRateLimit(cx);
+  }
+
+  saveTrustedReviewers(cx) {
+    if (this.savingReviewers) return;
+    const trustedReviewers = trustedReviewersOf({ trustedReviewers: this.reviewerInput.value().split(",") });
+    this.savingReviewers = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        data.state = await updateState((s) => { s.trustedReviewers = trustedReviewers; });
+        changed();
+        notify({ title: "Trusted reviewers saved", level: "info" });
+      } catch (e) {
+        notify({ title: "Couldn't save trusted reviewers", body: String(e?.message ?? e), level: "warning" });
+      } finally {
+        this.savingReviewers = false;
+        cx.notify();
+      }
+    });
   }
 
   /** Your GitHub limits as they stand (asking is free). */
@@ -1927,6 +1957,15 @@ export default class UsageQueue extends View {
         div().pt(4).text_size(11.5).text_color(t.dim).child(text),
       ]),
       note("Changes apply from the next check."),
+
+      this.section(t, "Trusted reviewers"),
+      note("Only these GitHub accounts can approve a job's PR or send review feedback to its agent. Your own 👍 also counts."),
+      this.reviewersReady ? h_flex().pt(6).gap(8).items_center()
+        .child(div().flex_1().min_w(0).child(Input.new(this.reviewerInput).w_full().h(30).px(8).rounded(7)
+          .border_1().border_color(t.input).bg(t.background)))
+        .child(button(t, "save-reviewers", "Save", "secondary", (_e, cx) => this.saveTrustedReviewers(cx), this.savingReviewers))
+        : note("Loading trusted reviewers…"),
+      note("Separate logins with commas. Leave the list empty to accept only your own 👍 and send no feedback."),
 
       this.section(t, "GitHub"),
       ...this.githubSection(t),
@@ -2275,7 +2314,7 @@ export default class UsageQueue extends View {
             .when(!PR_DONE.has(w.phase), (el) => el.child(chip(t, "stop-watch", "Stop watching", false,
               (_e, cx) => cx.spawn(async () => { await patchWatch(job.id, { phase: "ended" }); cx.notify(); })))));
           body.push(div().pt(4).text_size(11.5).text_color(t.dim).child(selectable("pr-note", w.number
-            ? `Checked every ${shortDuration(timing().prPollMs)}. Review comments go to the agent, at most ${MAX_ROUNDS} rounds${w.mode === "merge" ? "; a 👍 merges it" : ""}.`
+            ? `Checked every ${shortDuration(timing().prPollMs)}. Only trusted reviewers' feedback goes to the agent, up to ${MAX_ROUNDS} rounds.${w.mode === "merge" ? " Approval from a trusted reviewer or your own 👍 merges it." : ""}`
             : "Waiting for the agent to open the PR.")));
           if (w.error) body.push(div().pt(4).text_size(11.5).text_color(LIGHT.yellow).child(selectable("pr-error", w.error)));
         }
@@ -2314,7 +2353,7 @@ export default class UsageQueue extends View {
         }))));
       body.push(div().pt(6).text_size(11.5).text_color(t.dim).child(selectable("pr-mode-note", pr === "off"
         ? "The agent just does the work."
-        : `The agent opens a PR. The queue watches it: review comments go back to the agent (up to ${MAX_ROUNDS} rounds, each ending in "@codex review")${pr === "merge" ? ", and a 👍 merges it" : ", and you merge it"}.`)));
+        : `The agent opens a PR. Only trusted reviewers' feedback goes back to the agent (up to ${MAX_ROUNDS} rounds, each ending in "@codex review"). ${pr === "merge" ? "Approval from a trusted reviewer or your own 👍 merges it." : "You merge it."}`)));
     }
 
     const launching = running.launches.has(job.id);
@@ -2709,7 +2748,7 @@ export default class UsageQueue extends View {
       .child(label("When it's done"))
       .child(h_flex().gap(6).children(["off", "review", "merge"].map((m) => chip(t, `addpr-${m}`, PR_MODE_TEXT[m],
         this.prMode === m, (_e, cx) => { this.prMode = m; this.keepDraft(cx); cx.notify(); },
-        m === "off" ? null : `Open a PR, then address review comments (up to ${MAX_ROUNDS} rounds)${m === "merge" ? " and merge it on a 👍" : ""}.`))))
+        m === "off" ? null : `Open a PR and address trusted reviewers' feedback (up to ${MAX_ROUNDS} rounds).${m === "merge" ? " Approval from a trusted reviewer or your own 👍 merges it." : ""}`))))
       .when(waitOptions.length > 0, (el) => el
         .child(label("Wait for (launches only once that job is finished; newest first, oldest last)"))
         .child(waitChips(t, afterId, waitOptions, (id, cx) => { this.afterId = id; this.keepDraft(cx); cx.notify(); })))

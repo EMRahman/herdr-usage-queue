@@ -28,7 +28,7 @@ This installs the `usage-queue` sidebar mod and the `/usage-queue` (`/uq`) skill
 1. **Add a job** — click **+** in the sidebar, queue from an agent (`/uq`), or use the CLI.
 2. **Allocate** — pick size, agent, model, and effort, or click **Estimate with a model** to get a suggestion.
 3. **Launch or Auto** — **Launch now** starts immediately; **Auto** waits for allowance and a free slot, and pauses/resumes working jobs if allowance hits your reserve. Each job runs in a fresh git worktree (branched from the remote's default branch) in a background space.
-4. **PRs & cleanup** *(optional)* — have the agent open a PR, address review comments (up to 3 rounds), and optionally merge on a 👍. Once merged, clean worktrees and branches are removed automatically.
+4. **PRs & cleanup** *(optional)* — have the agent open a PR, address feedback from trusted reviewers (up to 3 rounds), and optionally merge on a trusted approval or your own 👍. Once merged, clean worktrees and branches are removed automatically.
 5. **Dependencies** *(optional)* — chain jobs with **Wait for** (`--after`) so follow-up work starts after the previous job finishes, and view chains in the dependency map, where dragging a waiting job onto another changes what it waits for, and dragging it onto **Remove dependency** clears it.
 
 ## Allowance lights
@@ -69,7 +69,8 @@ Run `$Q --help` for all options (`--agents`, `--model`, `--effort`, `--priority`
 
 ## Configuration & data
 
-- **Settings** (gear icon in the panel header): pause/resume Auto, concurrency (one per agent or one per model), agent self-allocation, reserve thresholds, polling timings, and GitHub API budget.
+- **Settings** (gear icon in the panel header): pause/resume Auto, concurrency (one per agent or one per model), agent self-allocation, reserve thresholds, polling timings, trusted reviewers, and GitHub API budget.
+- **Trusted reviewers** defaults to `chatgpt-codex-connector[bot]`. Enter comma-separated GitHub logins and click **Save**. Only listed accounts can approve with a 👍 reaction, an approving review, or a PR comment saying “Didn't find any major issues.” Your own 👍 also counts. The agent receives inline comments, change requests, and PR comments only from listed accounts, with your own comments excluded. Leave the list empty and save to accept only your own 👍 and send no review feedback.
 - **Data folder**: `~/.config/herdr-app/usage-queue/` holds `jobs/*.json`, `state.json`, `history/*.jsonl`, and `logs/<job>.log`.
 - **Agents & models**: override defaults in [herdr-app/mods/usage-queue/catalog.js](herdr-app/mods/usage-queue/catalog.js) by writing `~/.config/herdr-app/usage-queue/catalog.json` (each entry replaces an agent by `id`):
   ```json
