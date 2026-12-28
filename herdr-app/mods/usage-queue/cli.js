@@ -4,7 +4,7 @@
 //
 //   bun cli.js add --prompt "…" [--title …] [--repo .] [--after <id>] …   queue a job
 //   bun cli.js status [--json]   (or summary)                              the queue at a glance
-//   bun cli.js list [--all] [--json]                                       jobs, where they are and when
+//   bun cli.js list [--all] [--json]                                       jobs, where they are, when, and model/effort
 //   bun cli.js status <id> [--json]                                        one job, with its history
 //   bun cli.js validate [<id or file>…] [--json]                           check job files
 //
@@ -121,6 +121,25 @@ function currentLaunch(job, state) {
   return allocationFor(job, state) && s.launched?.hash === job.hash ? s.launched : null;
 }
 
+const hasRoute = (r) => Boolean(r && (r.agent || r.model || r.effort));
+
+/** The job's launched or allocated route ({ agent, model, effort }), or null. */
+export function routeOf(job, state) {
+  const allocation = allocationFor(job, state);
+  const launched = currentLaunch(job, state);
+  const route = hasRoute(launched?.route) ? launched.route : hasRoute(allocation?.route) ? allocation.route : null;
+  return route ? { agent: route.agent ?? null, model: route.model ?? null, effort: route.effort ?? null } : null;
+}
+
+/** Human-readable route ("Claude · Sonnet · medium"), or null when there is none. */
+export function routeText(route, catalog = DEFAULT_CATALOG) {
+  if (!route) return null;
+  const agent = route.agent ? agentOf(catalog, route.agent) : null;
+  const model = route.model && Array.isArray(agent?.models) ? modelOf(agent, route.model) : null;
+  const parts = [agent?.name ?? route.agent, model?.label ?? route.model, route.effort].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
+}
+
 /** Where a job is, in the queue's words: { phase, text }. Allowance isn't judged per job here;
  *  the summary shows it per agent. phase: needs-allocation | saved | auto | waiting | working | braked | pr | needs-you | done */
 export function statusOf(job, jobs, state) {
@@ -190,8 +209,11 @@ export function listOrder(a, b) {
 /** list's row for a job. */
 function rowOf(job, jobs, state, now) {
   const launched = currentLaunch(job, state);
+  const route = routeOf(job, state);
   return { id: job.id, title: job.title, priority: job.priority, after: waitFor(job, state) ?? null, repo: job.repo,
-    repoName: repoNameOf(job, launched?.pr), ...withTime(job, jobs, state, now),
+    repoName: repoNameOf(job, launched?.pr),
+    agent: route?.agent ?? null, model: route?.model ?? null, effort: route?.effort ?? null,
+    ...withTime(job, jobs, state, now),
     problems: problemsOf(state.jobs?.[job.id], isFinished(state.jobs?.[job.id] ?? {})) };
 }
 
@@ -449,9 +471,9 @@ const HELP = `Usage Queue: queue coding-agent jobs to run when there's allowance
             its unresolved warnings, its last warning/error and the path of its log.
             Jobs with an unresolved warning are marked ⚠ in the summary; --json rows
             carry problems: [{ code, message, since, count }].
-  list      Every job, where it is and when: unfinished jobs first (by priority),
-            then finished ones, newest first. Jobs finished more than 2 days ago
-            are left out unless --all.
+  list      Every job, where it is, when, and its agent, model and effort (when
+            allocated): unfinished jobs first (by priority), then finished ones,
+            newest first. Jobs finished more than 2 days ago are left out unless --all.
   validate  [<id or file>…]: check job files (default: all). Exits 1 on errors.
 
   --json on any command prints JSON. Jobs live in <app home>/usage-queue/jobs/
@@ -543,13 +565,16 @@ export function addedText(raw, state) {
 }
 
 function list(v, base, out, now) {
-  const { state, jobs, problems } = loadAll(base);
+  const { state, catalog, jobs, problems } = loadAll(base);
   const all = jobs.map((job) => rowOf(job, jobs, state, now)).sort(listOrder);
   const rows = v.all ? all : all.filter((r) => !doneBefore(r, now, LIST_DONE_MS));
   const hiddenDone = all.length - rows.length;
   if (v.json) { out(JSON.stringify({ jobs: rows, problems, hiddenDone }, null, 2)); return 0; }
   if (!all.length && !problems.length) out("No jobs. Add one with: add --prompt \"…\"");
-  for (const r of rows) out(`${r.id}\n  ${r.title}\n  ${r.text} · ${r.when}`);
+  for (const r of rows) {
+    const route = routeText(r, catalog);
+    out(`${r.id}\n  ${r.title}\n  ${r.text} · ${r.when}${route ? ` · ${route}` : ""}`);
+  }
   for (const p of problems) out(`${p.id}\n  can't be read: ${p.error}`);
   if (hiddenDone) out(`${hiddenDone} done more than 2 days ago not shown: list --all shows them.`);
   return 0;

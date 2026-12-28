@@ -45,4 +45,13 @@ describe("skillFiles", () => {
     expect(Object.keys(head(codex["uq/SKILL.md"]))).toEqual(["name", "description"]);
     expect(Object.keys(head(skillFiles(template, CLI, "antigravity")["uq/SKILL.md"]))).toEqual(["name", "description"]);
   });
+
+  test("list instructions tell agents to include model and effort (thinking level)", () => {
+    for (const agent of AGENTS) {
+      const files = skillFiles(template, CLI, agent);
+      for (const name of ["usage-queue", "uq"]) {
+        expect(files[`${name}/SKILL.md`]).toContain("model and effort (thinking");
+      }
+    }
+  });
 });

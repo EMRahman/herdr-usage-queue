@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedText, allowanceLines, allowanceOf, checkJob, jobFromOptions, listOrder, readCachedReport, repoNameOf, run, shorten, statusOf, summarize, summaryLines, timeOf } from "../herdr-app/mods/usage-queue/cli.js";
+import { addedText, allowanceLines, allowanceOf, checkJob, jobFromOptions, listOrder, readCachedReport, repoNameOf, routeOf, routeText, run, shorten, statusOf, summarize, summaryLines, timeOf } from "../herdr-app/mods/usage-queue/cli.js";
 import { mergeCatalog } from "../herdr-app/mods/usage-queue/catalog.js";
 import { readJob } from "../herdr-app/mods/usage-queue/queue.js";
 
@@ -103,6 +103,39 @@ describe("statusOf", () => {
   test("an edited job is back in the queue", () => {
     const state = { jobs: { a: { approval: { hash: "old", route }, launched: { hash: "old", at: 1 } } } };
     expect(statusOf(a, jobs, state).phase).toBe("needs-allocation");
+  });
+});
+
+describe("routeOf and routeText", () => {
+  const a = { ...job("a"), hash: "ha", createdAt: 1 };
+
+  test("returns null before allocation or when the job was edited", () => {
+    expect(routeOf(a, { jobs: {} })).toBeNull();
+    expect(routeOf(a, { jobs: { a: { approval: { hash: "old", route } } } })).toBeNull();
+    expect(routeOf(a, { jobs: { a: { approval: { hash: "ha", route: {} } } } })).toBeNull();
+  });
+
+  test("returns the allocated route, preferring the launched route when set", () => {
+    expect(routeOf(a, { jobs: { a: { approval: { hash: "ha", route } } } }))
+      .toEqual({ agent: "claude", model: "sonnet", effort: "medium" });
+    const launchedRoute = { agent: "codex", model: "gpt-6.2-astra", effort: "xhigh" };
+    expect(routeOf(a, { jobs: { a: { approval: { hash: "ha", route }, launched: { hash: "ha", at: 1, route: launchedRoute } } } }))
+      .toEqual(launchedRoute);
+    // Falls back to approval.route if launched has no route field.
+    expect(routeOf(a, { jobs: { a: { approval: { hash: "ha", route }, launched: { hash: "ha", at: 1 } } } }))
+      .toEqual({ agent: "claude", model: "sonnet", effort: "medium" });
+  });
+
+  test("formats agent, model label and effort from the catalog, falling back to raw ids", () => {
+    expect(routeText(null)).toBeNull();
+    expect(routeText({ agent: null, model: null, effort: null })).toBeNull();
+    expect(routeText({ agent: "claude", model: "sonnet", effort: "medium" })).toBe("Claude · Sonnet · medium");
+    expect(routeText({ agent: "codex", model: "gpt-6.2-astra", effort: "high" })).toBe("Codex · GPT-6.2 Astra · high");
+    expect(routeText({ agent: "agy", model: "gemini-4-neon", effort: "high" })).toBe("Antigravity · Gemini Neon · high");
+    expect(routeText({ agent: "claude", model: "opus-9", effort: "max" })).toBe("Claude · opus-9 · max");
+    expect(routeText({ agent: "custom", model: "m1", effort: "low" })).toBe("custom · m1 · low");
+    const custom = mergeCatalog({ agents: [{ id: "codex", models: [{ id: "gpt-5.4", label: "GPT-5.4", tier: "big" }] }] });
+    expect(routeText({ agent: "codex", model: "gpt-5.4", effort: "xhigh" }, custom)).toBe("Codex · GPT-5.4 · xhigh");
   });
 });
 
@@ -368,30 +401,36 @@ describe("the commands, end to end", () => {
     expect(status).toMatchObject({ id: "publish", repoName: "repo", after: "docs", phase: "waiting", allocation: null, launched: null });
   });
 
-  test("list's repoName ignores an edited job's old launch", () => {
-    const state = { jobs: { docs: { approval: { hash: "old", route: {} },
-      launched: { hash: "old", at: 1, pr: { mode: "merge", phase: "merged", number: 3, url: "https://github.com/o/old-repo/pull/3" } } } } };
+  test("list's repoName and route ignore an edited job's old launch", () => {
+    const state = { jobs: { docs: { approval: { hash: "old", route },
+      launched: { hash: "old", at: 1, route, pr: { mode: "merge", phase: "merged", number: 3, url: "https://github.com/o/old-repo/pull/3" } } } } };
     writeFileSync(join(base, "state.json"), JSON.stringify(state));
     try {
       const docs = JSON.parse(cli("list", "--json").out).jobs.find((j) => j.id === "docs");
       expect(docs.repoName).toBe("repo");
+      expect(docs).toMatchObject({ agent: null, model: null, effort: null });
+      expect(cli("list").out).not.toContain("Claude · Sonnet · medium");
       expect(JSON.parse(cli("status", "docs", "--json").out).repoName).toBe("repo");
     } finally { rmSync(join(base, "state.json"), { force: true }); }
   });
 
-  test("list shows a time on every job: unfinished first, finished newest first; status shows times too", () => {
+  test("list shows a time, model and effort on allocated jobs: unfinished first, finished newest first; status shows times too", () => {
     const H = 3_600_000;
-    const launched = (id, l) => {
-      const hash = new Bun.CryptoHasher("sha256").update(readFileSync(join(base, "jobs", `${id}.json`), "utf8")).digest("hex").slice(0, 16);
-      return { createdAt: NOW - 50 * H, approval: { hash, route }, launched: { hash, at: NOW - 4 * H, branch: "b", folder: "/f", ...l } };
+    const hashOf = (id) => new Bun.CryptoHasher("sha256").update(readFileSync(join(base, "jobs", `${id}.json`), "utf8")).digest("hex").slice(0, 16);
+    const launched = (id, l, r = route) => {
+      const hash = hashOf(id);
+      return { createdAt: NOW - 50 * H, approval: { hash, route: r }, launched: { hash, at: NOW - 4 * H, route: r, branch: "b", folder: "/f", ...l } };
     };
+    const agyRoute = { agent: "agy", model: "gemini-4-neon", effort: "high" };
+    const codexRoute = { agent: "codex", model: "gpt-6.2-astra", effort: "xhigh" };
     cli("add", "--prompt", "Old", "--repo", repo, "--id", "t-old", "--priority", "1");
     cli("add", "--prompt", "New", "--repo", repo, "--id", "t-new", "--priority", "5");
     cli("add", "--prompt", "Run", "--repo", repo, "--id", "t-run", "--priority", "4");
     const state = { jobs: {
-      docs: { createdAt: NOW - 3 * H }, publish: { createdAt: NOW - 2 * H },
+      docs: { createdAt: NOW - 3 * H },
+      publish: { createdAt: NOW - 2 * H, approval: { hash: hashOf("publish"), route: codexRoute, auto: true } },
       "t-old": launched("t-old", { finishedAt: NOW - 7 * 24 * H }),
-      "t-new": launched("t-new", { pr: { mode: "merge", phase: "merged", number: 9, changedAt: NOW - 2 * H } }),
+      "t-new": launched("t-new", { pr: { mode: "merge", phase: "merged", number: 9, changedAt: NOW - 2 * H } }, agyRoute),
       "t-run": launched("t-run", {}),
     } };
     writeFileSync(join(base, "state.json"), JSON.stringify(state));
@@ -407,14 +446,17 @@ describe("the commands, end to end", () => {
       expect(ids.indexOf("t-run")).toBeLessThan(ids.indexOf("t-new"));
       expect(jobs.every((j) => typeof j.at === "number" && j.when)).toBe(true);
       const byId = Object.fromEntries(jobs.map((j) => [j.id, j]));
-      expect(byId.docs).toMatchObject({ at: NOW - 3 * H, atKind: "queued", when: "queued 3h ago" });
-      expect(byId["t-run"]).toMatchObject({ at: NOW - 4 * H, atKind: "launched", when: "working for 4h" });
-      expect(byId["t-new"]).toMatchObject({ at: NOW - 2 * H, atKind: "finished", when: "merged 2h ago" });
-      expect(byId["t-old"]).toMatchObject({ atKind: "finished", when: "finished 7d ago" });
+      expect(byId.docs).toMatchObject({ at: NOW - 3 * H, atKind: "queued", when: "queued 3h ago", agent: null, model: null, effort: null });
+      expect(byId.publish).toMatchObject({ phase: "waiting", agent: "codex", model: "gpt-6.2-astra", effort: "xhigh" });
+      expect(byId["t-run"]).toMatchObject({ at: NOW - 4 * H, atKind: "launched", when: "working for 4h", agent: "claude", model: "sonnet", effort: "medium" });
+      expect(byId["t-new"]).toMatchObject({ at: NOW - 2 * H, atKind: "finished", when: "merged 2h ago", agent: "agy", model: "gemini-4-neon", effort: "high" });
+      expect(byId["t-old"]).toMatchObject({ atKind: "finished", when: "finished 7d ago", agent: "claude", model: "sonnet", effort: "medium" });
 
       const text = cli("list", "--all").out;
-      expect(text).toContain("Merged repo#9 · merged 2h ago");
-      expect(text).toContain("Working · working for 4h");
+      expect(text).toContain("Needs allocation: open it in the queue to size and launch it · queued 3h ago\n");
+      expect(text).toContain("Waits for docs, which isn't launched yet · queued 2h ago · Codex · GPT-6.2 Astra · xhigh");
+      expect(text).toContain("Merged repo#9 · merged 2h ago · Antigravity · Gemini Neon · high");
+      expect(text).toContain("Working · working for 4h · Claude · Sonnet · medium");
       expect(text.indexOf("t-new")).toBeLessThan(text.indexOf("t-old"));
 
       expect(JSON.parse(cli("status", "t-new", "--json").out)).toMatchObject({ at: NOW - 2 * H, atKind: "finished" });
@@ -422,8 +464,17 @@ describe("the commands, end to end", () => {
       expect(st).toContain("launched 4h ago (");
       expect(st).toContain("merged 2h ago (");
       expect(cli("status", "docs").out).toContain("queued 3h ago (");
+
+      // Custom catalog.json labels apply to list's text output while --json keeps the raw ids.
+      writeFileSync(join(base, "catalog.json"), JSON.stringify({
+        agents: [{ id: "codex", models: [{ id: "gpt-6.2-astra", label: "Astra Custom", tier: "big" }] }],
+      }));
+      expect(cli("list").out).toContain("Codex · Astra Custom · xhigh");
+      expect(JSON.parse(cli("list", "--json").out).jobs.find((j) => j.id === "publish"))
+        .toMatchObject({ agent: "codex", model: "gpt-6.2-astra", effort: "xhigh" });
     } finally {
       rmSync(join(base, "state.json"), { force: true });
+      rmSync(join(base, "catalog.json"), { force: true });
       for (const id of ["t-old", "t-new", "t-run"]) rmSync(join(base, "jobs", `${id}.json`), { force: true });
     }
   });
