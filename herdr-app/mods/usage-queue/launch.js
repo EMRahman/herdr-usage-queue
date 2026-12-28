@@ -90,7 +90,7 @@ async function worktreeRoot() {
 /**
  * Makes a worktree on a new branch from the job's base (by default the remote's latest default
  * branch, fetched now) and starts the agent there with the job's prompt as its first message, in
- * a new space that doesn't take focus. Resolves with { branch, folder, argv, base }.
+ * a new space named after the job that doesn't take focus. Resolves with { branch, folder, argv, base }.
  */
 export async function launchJob({ job, agent, model, effort, pr = "off" }) {
   const argv = launchArgv(agent, model, effort, job.permissions);
@@ -107,7 +107,8 @@ export async function launchJob({ job, agent, model, effort, pr = "off" }) {
   const add = await git(top.out, ["worktree", "add", "-b", branch, folder, base.commit], 600_000);
   if (!add.ok) throw new Error(add.err || "git worktree add failed.");
   const launched = { branch, folder, argv, base };
-  run("space.new", { folder, ...startArgs(agent, argv, jobTask(job, launched, pr)), focus: false });
+  // Named, or Herdr calls the space after the worktree folder: the job id and a timestamp.
+  run("space.new", { name: job.title, folder, ...startArgs(agent, argv, jobTask(job, launched, pr)), focus: false });
   return launched;
 }
 
