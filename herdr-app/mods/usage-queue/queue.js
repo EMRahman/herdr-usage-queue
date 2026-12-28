@@ -148,7 +148,8 @@ export function routeStatus(catalog, route, pools, judged, permissions = "defaul
   }
   const pool = agent ? poolFor(agent, route.model, pools) : null;
   const judgement = pool ? judged[pool.id] : null;
-  return { agent, pool, judgement: judgement ?? { light: "red", reason: "No allowance reading for this model" } };
+  const missing = modelOf(agent, route?.model)?.label ?? route?.model;
+  return { agent, pool, judgement: judgement ?? { light: "red", reason: `No allowance pool lists ${missing}` } };
 }
 
 /**

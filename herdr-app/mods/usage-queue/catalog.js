@@ -47,7 +47,7 @@ export const DEFAULT_CATALOG = {
       poolPrefix: "antigravity/",
       efforts: ["low", "medium", "high"],
       models: [
-        { id: "gemini-4-neon", label: "Gemini 4 Neon", tier: "big" },
+        { id: "gemini-4-neon", label: "Gemini Neon", tier: "big" },
         { id: "claude-opus-5-5", label: "Claude Opus 5.5", tier: "big" },
         { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", tier: "mid" },
         { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", tier: "small" },
@@ -77,14 +77,22 @@ export function mergeCatalog(override) {
 export const agentOf = (catalog, id) => catalog.agents.find((a) => a.id === id) ?? null;
 export const modelOf = (agent, id) => agent?.models.find((m) => m.id === id) ?? null;
 
-/** The pool a model draws on, or null when no reading has it. */
+/** A model name without its version numbers: "Gemini 4 Neon" → "gemini neon". */
+const unversioned = (name) => name.toLowerCase().split(/\s+/).filter((word) => !/^\d+(\.\d+)*$/.test(word)).join(" ");
+
+/** The pool a model draws on, or null when no reading has it. A name listed exactly wins;
+ *  otherwise version numbers are ignored, as long as only one pool then lists the model. */
 export function poolFor(agent, modelId, pools) {
   if (!agent) return null;
   if (agent.pool) return pools.find((p) => p.id === agent.pool) ?? null;
   const model = modelOf(agent, modelId);
   const label = (model?.label ?? modelId ?? "").toLowerCase();
-  return pools.find((p) => p.id.startsWith(agent.poolPrefix ?? "\0")
-    && (p.models ?? []).some((m) => m.toLowerCase() === label)) ?? null;
+  const own = poolsOfAgent(agent, pools);
+  const listing = (same) => own.filter((p) => (p.models ?? []).some((m) => same(m)));
+  const exact = listing((m) => m.toLowerCase() === label);
+  if (exact.length) return exact[0];
+  const loose = listing((m) => unversioned(m) === unversioned(label));
+  return loose.length === 1 ? loose[0] : null;
 }
 
 /** Every pool an agent can draw on. */

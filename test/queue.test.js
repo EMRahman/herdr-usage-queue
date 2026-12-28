@@ -24,6 +24,17 @@ describe("catalog", () => {
     expect(poolFor(agent("claude"), "opus", pools).id).toBe("claude");
   });
 
+  test("a version number on one side only doesn't stop an Antigravity match", () => {
+    const listing = (...models) => models.map((m, i) => ({ id: `antigravity/${i}`, models: [m], windows: [] }));
+    expect(poolFor(agent("agy"), "gemini-4-neon", listing("Gemini 4 Neon")).id).toBe("antigravity/0");
+    const versioned = mergeCatalog({ agents: [{ id: "agy", models: [{ id: "neon", label: "Gemini 4 Neon" }] }] });
+    const old = versioned.agents.find((a) => a.id === "agy");
+    expect(poolFor(old, "neon", listing("Gemini Neon")).id).toBe("antigravity/0");
+    // An exact name wins; two versions of a name in different pools match neither.
+    expect(poolFor(old, "neon", listing("Gemini 5 Neon", "Gemini 4 Neon")).id).toBe("antigravity/1");
+    expect(poolFor(old, "neon", listing("Gemini 5 Neon", "Gemini Neon"))).toBeNull();
+  });
+
   test("launch and estimate commands", () => {
     expect(launchArgv(agent("claude"), "sonnet", "medium")).toEqual(["claude", "--model", "sonnet", "--effort", "medium"]);
     expect(launchArgv(agent("codex"), "gpt-6.2-sol", "high"))
