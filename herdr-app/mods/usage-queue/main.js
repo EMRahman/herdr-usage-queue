@@ -482,10 +482,10 @@ async function interruptJob(job, launched, agent, step, reason) {
 }
 
 /** A replacement uses the exact argv of the last launch, including its permission flags. */
-function restartAgent(launched, task) {
+function restartAgent(job, launched, task) {
   const route = launched.route;
   const argv = launched.argv ?? launchArgv(agentOf(data.catalog, route.agent), route.model, route.effort, launched.permissions);
-  run("space.new", { folder: launched.folder, ...startArgs(agentOf(data.catalog, route?.agent), argv, task), focus: false });
+  run("space.new", { name: job.title, folder: launched.folder, ...startArgs(agentOf(data.catalog, route?.agent), argv, task), focus: false });
 }
 
 async function resumeJob(job, launched, agent) {
@@ -502,7 +502,7 @@ async function resumeJob(job, launched, agent) {
   if (restart) {
     if (live.status !== null || jobById(job.id)?.hash !== launched.hash) return;
     const task = `Earlier work on this job is in this worktree (branch ${launched.branch}): check git status and git log first.\n\n`;
-    restartAgent(launched, task + jobTask(job, launched, launched.pr?.mode ?? "off"));
+    restartAgent(job, launched, task + jobTask(job, launched, launched.pr?.mode ?? "off"));
   } else {
     if (!live.agent || live.agent.address !== agent.address || !["idle", "done"].includes(live.status)) return;
     const message = entry.launched.noBrake ? "Carry on where you left off." : "The allowance is back. Carry on where you left off.";
@@ -592,13 +592,13 @@ const canSendRound = (launched) => launched && !launched.braked &&
 
 /** Hands a review round to the job's agent, or to a new one in its worktree if it's gone.
  *  Returns "" when it went, else why it didn't. */
-async function sendRound(launched, agent, message) {
+async function sendRound(job, launched, agent, message) {
   if (agent) {
     const r = await hcSend(agent.address, agent.status, message);
     if (r.code === 0) return "";
     return `hc send to ${agent.address} (${agent.status}) failed: ${hcError(r)}`;
   }
-  restartAgent(launched, `You're continuing work on this branch (${launched.branch}), which has an open pull request.\n\n${message}`);
+  restartAgent(job, launched, `You're continuing work on this branch (${launched.branch}), which has an open pull request.\n\n${message}`);
   return "";
 }
 
@@ -688,7 +688,7 @@ async function watchPRs() {
         const message = roundMessage({ round, number: w.number, url: w.url, branch: launched.branch, items: step.items, mode: w.mode });
         running.reviews.add(id);
         sending = true;
-        const failed = await sendRound(current, live.agent, message);
+        const failed = await sendRound(job, current, live.agent, message);
         if (!failed) {
           await patchWatch(id, {
             rounds: round, sentAt: now, changedAt: now, handled: [...(w.handled ?? []), ...step.items.map((x) => x.id)],
