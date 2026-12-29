@@ -36,7 +36,7 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   - Job files that can't be read show as `dim` rows with a red dot and the error.
   - Below the queue, a "Launched" heading (11px medium `dim`) and the last five launched jobs in
     `muted` with how long ago.
-- **The job dialog** (580px, `popover`), opened by clicking a row: the title (15px semibold),
+- **The job dialog** (760px, capped at 92% of the window, `popover`), opened by clicking a row: the title (15px semibold),
   repo · agents · priority · file, where it starts from ("the remote's latest default branch
   (fetched), taken when it launches"), and the prompt in a scrolling box. Then:
   - **Size** offers Small, Medium and Large, plus **Estimate with a model**.
@@ -50,7 +50,7 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
     radius 6) for the chosen one.
   - Footer buttons include **Delete job**, **Save allocation**, **Auto** and **Launch**.
     Saved allocations can be cleared, and scheduled jobs show **Cancel Auto**.
-- **Settings** (520px, `popover`), from the gear: "Usage Queue settings" (15px semibold), then
+- **Settings** (680px, capped at 92% of the window, `popover`), from the gear: "Usage Queue settings" (15px semibold), then
   sections of 24px chips, each with a `dim` line on what it does: **Auto launches** (On /
   Paused, the same switch as "Pause auto"), **How many Auto jobs run at once** (One per agent /
   One per model), **Reserve** (5-hour: 10–50%, weekly: 5–35%; saved as `"reserve"` in
@@ -62,11 +62,11 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   from 100%; then `gh api rate_limit` as it stands, read when the dialog opens, with **Check
   again**), and **Files** (Open data folder).
 - **The dependency map** (`popover`, sized to the map: at most 96% of the window each way, at
-  least 600×280, centered; a bigger map scrolls both ways in one area, with its bars always
+  least 720×280, centered; a bigger map scrolls both ways in one area, with its bars always
   shown on the edges in view; after a drop changes the map's shape, the dialog opens again at
   the size that now fits it, the new one before the old one closes, as dialogs can't be resized): "Dependency map" (15px semibold), and a
   `canvas` box: a strip at its top with the legend and counts (Working in `working`, Waiting in
-  `dim`, Merged / done in green), and the map scrolling below it. Each job is a 210×48 card, radius 8 (a `working` border while it
+  `dim`, Merged / done in green), and the map scrolling below it. Each job is a 280×48 card, radius 8 (a `working` border while it
   works), with a 3px stripe in its stage's colour, its title, and its status ("PR #12 · round
   1/3", "Waits for …", "Needs allocation", "Auto in 2h", "Merged #12 · 3h ago"). Bands from the
   bottom: Merged / done, Working, Waiting, each named in a 104px gutter with a `border` line
@@ -93,7 +93,7 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   was, nothing changes. The wait is saved in
   the job's allocation when it has one, else as `"after"` in its job file (`mapDrop` in
   `graph.js` decides; refusals show in yellow under the title).
-- **The add dialog** (560px): Title, Prompt (150px), Repository: up to six repo chips
+- **The add dialog** (740px, capped at 92% of the window): Title, Prompt (150px), Repository: up to six repo chips
   (24px, radius 6, the folder name; hover for the path), the focused pane's repo first and
   selected, then repos open in local spaces or panes, then recent jobs' repos. Worktrees and
   subfolders count as their repo's main checkout, and folders outside a git repo are left out.
@@ -192,7 +192,7 @@ space. Allowance comes from [Usage Monitor](https://github.com/EMRahman/herdr-us
   after `agents`, else before `usage-monitor` or `sidebar-footer`). `herdr-app/install.ts` does
   it in the layout on screen, or `--layout <name>`; Herdr's own layouts are refused.
 - **`mods/usage-queue/`**: `mod.json` (`place: "none"`); `main.js` (the view: sidebar, job
-  dialog and add dialog by `props().dialog`); `rule.js` (pools from Usage Monitor's published
+  dialog and add dialog by `props().dialog`); `dialog.js` (popup widths, viewport clamping and map geometry); `rule.js` (pools from Usage Monitor's published
   readings or its bridge report, and their lights); `queue.js` (job files, the lists, choices, what Auto launches); `catalog.js`
   (agents, models, efforts, launch and estimate commands; `usage-queue/catalog.json`
   overrides any agent by id); `estimate.js` (the prompt, parsing the answer); `launch.js`

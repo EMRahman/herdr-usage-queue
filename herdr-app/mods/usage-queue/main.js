@@ -19,6 +19,7 @@ import {
 } from "herdr";
 import { agentOf, estimatorEffort, launchArgv, mergeCatalog, modelOf, PERMISSION_PROFILES, startArgs } from "./catalog.js";
 import { cleanUpMerged, cleanupEntry } from "./cleanup.js";
+import { DIALOG_WIDTH, dialogWidth, MAP, mapDialogSize, mapGeometry } from "./dialog.js";
 import { SIZES, SIZE_TEXT } from "./estimate.js";
 import { dependencyMap, mapDrop } from "./graph.js";
 import { fetchPR, findPR, mergePR, myLogin, prHead, prResolution, rateLimit } from "./github.js";
@@ -1176,13 +1177,13 @@ function copyJobTitle(job, id) {
 }
 
 function chip(t, id, text, selected, action, tooltip = null) {
-  return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(6).border_1()
+  return h_flex().id(id).h(24).px(8).flex_none().max_w_full().overflow_hidden().items_center().rounded(6).border_1()
     .border_color(selected ? t.accent : t.input).bg(selected ? t.selected : t.background)
     .text_size(12).text_color(selected ? t.foreground : t.muted).cursor_pointer()
     .hover((s) => s.text_color(t.foreground))
     .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
     .on_click((e, cx) => action(e, cx))
-    .child(text);
+    .child(div().min_w(0).truncate().child(text));
 }
 
 /** Text in a bordered box at most `maxH` tall that scrolls vertically when it's longer. Not
@@ -1223,42 +1224,15 @@ const routeText = (route) => {
 
 // --- The dependency map ---
 
-/** Card size and spacing, px. */
-const MAP = { w: 210, h: 48, colGap: 20, rowGap: 36, pad: 16, gutter: 104 };
-
 const MAP_STAGES = {
   working: { word: "Working", color: (t) => t.working, tip: "Launched: its agent is at work or its PR is open." },
   waiting: { word: "Queued", color: (t) => t.dim, tip: "Jobs that have yet to launch." },
   done: { word: "Merged / done", color: () => LIGHT.green, tip: "Its PR is merged, its agent finished (no PR), or you marked it finished." },
 };
 
-/** Room the map dialog needs around the map itself: padding, title, two lines of hint, the map
- *  area's top strip (legend, or the Remove dependency box), border, footer. */
-const MAP_DIALOG = { w: 36 + 2 + 12, h: 36 + 20 + 36 + 12 + 46 + 2 + 42 + 12, minW: 600, minH: 280 };
-
 /** The strip at the top of the map area, inside its border and above the scrolling map (px, with
  *  8px padding top and sides): the legend, or the Remove dependency box while a job is dragged. */
 const MAP_TOOL_ROW = 46;
-
-/** The most of the window the map dialog takes, each way: nearly all of it, with a margin so
- *  it still reads as a dialog. */
-const MAP_SHARE = 0.96;
-
-/** The map dialog's size for a map (px, whole): as big as the map needs, at least MAP_DIALOG's
- *  minimum, up to MAP_SHARE of the window each way. A bigger map scrolls (see renderMap). */
-function mapDialogSize(map) {
-  const { width, height } = mapGeometry(map);
-  let w = Math.max(MAP_DIALOG.minW, width + MAP_DIALOG.w), h = Math.max(MAP_DIALOG.minH, height + MAP_DIALOG.h);
-  try {
-    const view = globalThis.window?.viewport_size?.();
-    const zoom = uiZoom();
-    if (view?.width && view?.height) {
-      w = Math.min(w, (view.width / zoom) * MAP_SHARE);
-      h = Math.min(h, (view.height / zoom) * MAP_SHARE);
-    }
-  } catch { /* no window size: the dialog's own scrollbars cope */ }
-  return { w: Math.round(w), h: Math.round(h) };
-}
 
 /** How far (px) a press on a waiting job's card moves before it's a drag, not a click. */
 const MAP_DRAG_PX = 4;
@@ -1266,13 +1240,12 @@ const MAP_DRAG_PX = 4;
 /** The app's zoom: event positions are in window px, the map's in its own. */
 const uiZoom = () => Number(settings()?.zoom) || 1;
 
-/** Where the map's rows and columns go, and its size. Rows count up from the bottom: finished
- *  jobs low, jobs furthest from running on top. */
-function mapGeometry(map) {
-  const x = (col) => MAP.gutter + MAP.pad + col * (MAP.w + MAP.colGap);
-  const y = (row) => MAP.pad + (map.rows - 1 - row) * (MAP.h + MAP.rowGap);
-  return { x, y, width: x(map.cols) - MAP.colGap + MAP.pad, height: y(-1) - MAP.rowGap + MAP.pad };
+function currentViewport() {
+  try { return globalThis.window?.viewport_size?.() ?? null; } catch { return null; }
 }
+
+const overlayWidth = (kind) => dialogWidth(DIALOG_WIDTH[kind], currentViewport(), uiZoom());
+const currentMapDialogSize = (map) => mapDialogSize(map, currentViewport(), uiZoom());
 
 /** A map card's second line: where the job is, and in what colour. */
 function mapStatus(t, { job, stage }, display) {
@@ -1359,13 +1332,13 @@ export default class UsageQueue extends View {
 
   openJob(id) {
     // A fixed share of the window: the middle scrolls, the title and buttons stay put.
-    openOverlay({ mod: ID, kind: "dialog", width: 580, height: 0.85, props: { dialog: "job", id } });
+    openOverlay({ mod: ID, kind: "dialog", width: overlayWidth("job"), height: 0.85, props: { dialog: "job", id } });
   }
 
   /** The map dialog, centered, at mapDialogSize. Its props carry that size, so a change to the
    *  map can tell whether the dialog still fits it (see refitMap). */
   openMap(activeChains = true) {
-    const size = mapDialogSize(dependencyMap(data.jobs, data.state, { activeChains }));
+    const size = currentMapDialogSize(dependencyMap(data.jobs, data.state, { activeChains }));
     openOverlay({ mod: ID, kind: "dialog", width: size.w, height: size.h, props: { dialog: "map", size, activeChains } });
   }
 
@@ -1375,19 +1348,19 @@ export default class UsageQueue extends View {
    *  is the same (both as big as the window allows, say). `p`: this dialog's props. */
   refitMap(p, activeChains = p.activeChains ?? true) {
     if (p.dialog !== "map" || !p.overlay) return;
-    const size = mapDialogSize(dependencyMap(data.jobs, data.state, { activeChains }));
+    const size = currentMapDialogSize(dependencyMap(data.jobs, data.state, { activeChains }));
     if (activeChains === (p.activeChains ?? true) && p.size && size.w === p.size.w && size.h === p.size.h) return;
     openOverlay({ mod: ID, kind: "dialog", width: size.w, height: size.h, props: { dialog: "map", size, activeChains } });
     closeOverlay(p.overlay);
   }
 
   openSettings() {
-    openOverlay({ mod: ID, kind: "dialog", width: 520, height: 0.8, props: { dialog: "settings" } });
+    openOverlay({ mod: ID, kind: "dialog", width: overlayWidth("settings"), height: 0.8, props: { dialog: "settings" } });
   }
 
   /** The add form; with `edit`, the form for that queued job, filled in from its file. */
   openAdd(edit = null) {
-    openOverlay({ mod: ID, kind: "dialog", width: 560, height: 0.85, props: edit ? { dialog: "add", edit } : { dialog: "add" } });
+    openOverlay({ mod: ID, kind: "dialog", width: overlayWidth("add"), height: 0.85, props: edit ? { dialog: "add", edit } : { dialog: "add" } });
   }
 
   /** One light per coding agent, each its logo beside a dot, with the pause switch (when there
@@ -1703,10 +1676,10 @@ export default class UsageQueue extends View {
     // The legend and the Remove dependency box take turns in the map area's top strip, of fixed
     // height, so the map doesn't shift when a drag starts.
     const legend = h_flex().size_full().px(8).gap(14).items_center().overflow_hidden().children(Object.entries(MAP_STAGES).map(([stage, s]) =>
-      h_flex().id(`legend-${stage}`).gap(6).items_center().tooltip(s.tip)
+      h_flex().id(`legend-${stage}`).flex_none().gap(6).items_center().tooltip(s.tip)
         .child(div().w(10).h(10).rounded(3).bg(s.color(t)))
         .child(div().text_size(11.5).text_color(t.muted).child(`${s.word} · ${map.counts[stage]}`))))
-      .child(div().text_size(11.5).text_color(t.dim).child("dashed: still waits · green: cleared"));
+      .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child("dashed: still waits · green: cleared"));
     // Each band: its name in the gutter beside its top row, and a line above it.
     const bands = map.bands.flatMap((b, i) => {
       const top = y(b.to);
@@ -1784,7 +1757,7 @@ export default class UsageQueue extends View {
     return v_flex().id("map-dialog").size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground).text_size(13)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().child("Dependency map"))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().pt(4).min_h(36).text_size(11.5).text_color(hint.color).child(selectable("map-hint", hint.text)))
       .child(v_flex().id("map-area").mt(12).flex_1().min_h(0).rounded(8).border_1().border_color(t.border).bg(t.canvas)
         .overflow_hidden()
@@ -1917,13 +1890,13 @@ export default class UsageQueue extends View {
         set(() => setReserve(kind, pct)), pct === RESERVE[kind] ? "The default" : null)));
     const body = [
       this.section(t, "Auto launches"),
-      h_flex().gap(6).items_center()
+      h_flex().gap(6).flex_wrap().items_center()
         .child(chip(t, "auto-on", "On", !data.state.paused, set(() => setPaused(false))))
         .child(chip(t, "auto-paused", "Paused", Boolean(data.state.paused), set(() => setPaused(true)))),
       note("Paused stops Auto launches, and resumes after a brake. Launch now still works."),
 
       this.section(t, "How many Auto jobs run at once"),
-      h_flex().gap(6).items_center().children(Object.entries(PARALLEL).map(([m, { label, text }]) =>
+      h_flex().gap(6).flex_wrap().items_center().children(Object.entries(PARALLEL).map(([m, { label, text }]) =>
         chip(t, `parallel-${m}`, label, mode === m, set(() => setParallel(m)), `Auto launches ${text}.`))),
       note(mode === "model"
         ? "More aggressive: a Sonnet and an Opus job can run at once, and on one subscription they draw on the same allowance. The reserve still holds, but the brake can overshoot it further with more agents working."
@@ -1931,7 +1904,7 @@ export default class UsageQueue extends View {
       note(`Launch now isn't limited, and Auto launches on one subscription are at least ${duration(timing().settleMs)} apart (see Timing).`),
 
       this.section(t, "Let agents allocate jobs"),
-      h_flex().gap(6).items_center()
+      h_flex().gap(6).flex_wrap().items_center()
         .child(chip(t, "agent-allocate-on", "On", Boolean(data.state.agentAllocate), set(() => setAgentAllocate(true))))
         .child(chip(t, "agent-allocate-off", "Off", !data.state.agentAllocate, set(() => setAgentAllocate(false)))),
       note("On: a job an agent adds with --allocate is allocated as its file says (agent, model, effort, Auto, PR mode). You can still change or cancel it before it launches."),
@@ -1971,15 +1944,15 @@ export default class UsageQueue extends View {
       ...this.githubSection(t),
 
       this.section(t, "Files"),
-      h_flex().gap(6).items_center()
+      h_flex().gap(6).flex_wrap().items_center()
         .child(chip(t, "open-folder", "Open data folder", false, set(() => exec("open", [paths().base])), paths().base)),
       note("Job files (jobs/), state.json, history, and catalog.json, where you can change the agents and models (see the README)."),
     ];
     return v_flex().id("settings-dialog").size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground).text_size(13)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().child("Usage Queue settings"))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(v_flex().id("settings-body").flex_1().min_h(0).pr(8).overflow_y_scrollbar()
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")))
+      .child(v_flex().id("settings-body").flex_1().min_h(0).pr(12).overflow_y_scrollbar()
         .child(v_flex().flex_none().w_full().children(body)))
       .child(h_flex().pt(12).child(div().flex_1()).child(button(t, "close", "Close", "secondary", () => closeOverlay(p.overlay))));
   }
@@ -2077,7 +2050,7 @@ export default class UsageQueue extends View {
       : finished ? "Finished."
         : launched?.pr && launched.pr.mode !== "off" ? "Finished once its PR is merged." : "Finished once its agent has worked and stopped.";
     return [h_flex().pt(10).gap(8).items_center()
-      .child(div().flex_1().text_size(11.5).text_color(finished ? LIGHT.green : t.dim)
+      .child(div().flex_1().min_w(0).text_size(11.5).text_color(finished ? LIGHT.green : t.dim)
         .child(selectable("finished-note", `${text}${waiting.length ? ` Waiting on it: ${waiting.map((j) => j.title).join(", ")}.` : ""}`)))
       .when(marked || !finished, (el) => el.child(chip(t, "mark-finished", marked ? "Unmark finished" : "Mark finished", marked,
         (_e, cx) => cx.spawn(async () => { await markFinished(job, !marked); cx.notify(); }),
@@ -2106,13 +2079,13 @@ export default class UsageQueue extends View {
         .tooltip(`${LIGHT_WORD[j.light]}: ${j.reason}`)
         .on_click((_e, cx) => { if (c.usable) { this.estimator = key(c); cx.notify(); } })
         .child(dot(j.light))
-        .child(div().text_size(12.5).text_color(t.foreground).child(`${c.agent.name} · ${c.model.label}`))
+        .child(div().flex_none().text_size(12.5).text_color(t.foreground).child(`${c.agent.name} · ${c.model.label}`))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(selectable(`est-reason-${key(c)}`, j.reason)))
-        .when(suggested && key(c) === key(suggested), (el) => el.child(div().text_size(11).text_color(LIGHT.green).child("Suggested")));
+        .when(suggested && key(c) === key(suggested), (el) => el.child(div().flex_none().text_size(11).text_color(LIGHT.green).child("Suggested")));
     })));
     const busy = run && !run.failed;
     const lastRun = currentVersion(job, lastRuns.get(job.id));
-    els.push(h_flex().pt(8).gap(8).items_center()
+    els.push(h_flex().pt(8).gap(8).flex_wrap().items_center()
       .child(button(t, "run-estimate", busy ? `Estimating with ${run.label}…` : picked ? `Estimate with ${picked.agent.name} ${picked.model.label}` : "No big model has allowance",
         "secondary", (_e, cx) => {
           this.show = null;
@@ -2151,7 +2124,7 @@ export default class UsageQueue extends View {
     if (!edit) {
       return [
         scrollText(t, "prompt", job.prompt, { maxH: 150, size: 12, color: t.foreground }).mt(10),
-        ...(launched || started(job) ? [] : [h_flex().pt(6).gap(6).child(chip(t, "edit-prompt", "Edit prompt", false, (_e, cx) => {
+        ...(launched || started(job) ? [] : [h_flex().pt(6).gap(6).flex_wrap().child(chip(t, "edit-prompt", "Edit prompt", false, (_e, cx) => {
           const state = TextareaState.new({ value: job.prompt, rows: 7 });
           state.on("change", (_e, cx) => cx.notify());
           this.promptEdit = { state, saving: false, error: null };
@@ -2200,7 +2173,7 @@ export default class UsageQueue extends View {
       Textarea.new(edit.state).mt(10).w_full().h(150).p(10).rounded(8).border_1().border_color(t.input)
         .bg(t.background).text_size(12),
       h_flex().pt(6).gap(8).items_center()
-        .child(div().flex_1().text_size(11.5).text_color(edit.error ? LIGHT.yellow : t.dim).child(edit.error ? selectable("prompt-edit-error", edit.error)
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(edit.error ? LIGHT.yellow : t.dim).child(edit.error ? selectable("prompt-edit-error", edit.error)
           : (allocation ? "Saving clears this job's allocation and Auto; choose them again after." : "")))
         .child(button(t, "cancel-prompt", "Cancel", "secondary", (_e, cx) => { this.promptEdit = null; cx.notify(); }))
         .child(button(t, "save-prompt", edit.saving ? "Saving…" : "Save prompt", "primary", (_e, cx) => save(cx),
@@ -2269,7 +2242,7 @@ export default class UsageQueue extends View {
     const body = [
       h_flex().items_center().gap(8)
         .child(copyJobTitle(job, `copy-title-dialog-${job.id}`).flex_1().text_size(15).font_semibold())
-        .child(div().text_size(11).text_color(t.dim).child("Esc")),
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")),
       div().pt(4).text_size(11.5).text_color(t.dim)
         .child(selectable("job-meta", `${job.repo} · ${job.agents.join(", ")} · priority ${job.priority} · ${job.id}.json`)),
       div().pt(2).text_size(11.5).text_color(t.dim).child(selectable("job-base", `Starts from ${BASE_TEXT(job.base)}, taken when it launches.`)),
@@ -2298,7 +2271,7 @@ export default class UsageQueue extends View {
         if (s.launched.base?.note) body.push(div().pt(4).text_size(12).text_color(LIGHT.yellow).child(selectable("base-note", s.launched.base.note)));
         if (canBrake(s) || (!isFinished(s) && launched.takenOver)) {
           body.push(h_flex().pt(10).gap(8).items_center()
-            .child(div().flex_1().text_size(12).text_color(launched.braked ? LIGHT.yellow : t.dim)
+            .child(div().flex_1().min_w(0).text_size(12).text_color(launched.braked ? LIGHT.yellow : t.dim)
               .child(selectable("brake-status", brakeStatus(launched) || "Allowance brake is on.")))
             .when(!launched.noBrake && !launched.takenOver, (el) => el.child(chip(t, "let-finish", "Let it finish", false,
               (_e, cx) => cx.spawn(async () => { await letFinish(job, launched); cx.notify(); }),
@@ -2309,7 +2282,7 @@ export default class UsageQueue extends View {
         const w = s.launched.pr;
         if (w) {
           body.push(h_flex().pt(10).gap(8).items_center()
-            .child(div().flex_1().text_size(12.5).font_medium().child(selectable("pr-status", `${PR_MODE_TEXT[w.mode]}: ${prStatus(w)}`)))
+            .child(div().flex_1().min_w(0).text_size(12.5).font_medium().child(selectable("pr-status", `${PR_MODE_TEXT[w.mode]}: ${prStatus(w)}`)))
             .when(Boolean(w.url), (el) => el.child(chip(t, "open-pr", "Open PR", false, (_e, cx) => cx.spawn(async () => exec("open", [w.url])), w.url)))
             .when(!PR_DONE.has(w.phase), (el) => el.child(chip(t, "stop-watch", "Stop watching", false,
               (_e, cx) => cx.spawn(async () => { await patchWatch(job.id, { phase: "ended" }); cx.notify(); })))));
@@ -2346,7 +2319,7 @@ export default class UsageQueue extends View {
           "If it's done as far as you're concerned (you merged it, or it's good enough), this one can launch.")));
       }
       body.push(this.section(t, "When it's done"));
-      body.push(h_flex().gap(6).items_center().children(["off", "review", "merge"].map((m) => chip(t, `pr-${m}`, PR_MODE_TEXT[m],
+      body.push(h_flex().gap(6).flex_wrap().items_center().children(["off", "review", "merge"].map((m) => chip(t, `pr-${m}`, PR_MODE_TEXT[m],
         pr === m, (_e, cx) => {
           if (allocation) cx.spawn(async () => setPrMode(job, m));
           else { this.pr = m; cx.notify(); }
@@ -2359,7 +2332,7 @@ export default class UsageQueue extends View {
     const launching = running.launches.has(job.id);
     const busy = launching || running.brakes.has(job.id) || running.allocations.has(job.id) || running.deletions.has(job.id);
     const finished = launched && isFinished(s);
-    const footer = h_flex().pt(18).gap(8).items_center()
+    const footer = h_flex().pt(18).gap(8).flex_wrap().items_center()
       .child(button(t, "delete", "Delete job", "danger", (_e, cx) => cx.spawn(async () => {
         const current = jobState(job.id);
         if (jobById(job.id)?.hash !== job.hash ||
@@ -2406,7 +2379,7 @@ export default class UsageQueue extends View {
     const head = body.splice(0, 2);
     return v_flex().id("job-dialog").size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground).text_size(13)
       .children(head)
-      .child(v_flex().id("job-body").flex_1().min_h(0).pr(8).overflow_y_scrollbar()
+      .child(v_flex().id("job-body").flex_1().min_h(0).pr(12).overflow_y_scrollbar()
         .child(v_flex().flex_none().w_full().children(body)))
       .child(footer);
   }
@@ -2694,9 +2667,9 @@ export default class UsageQueue extends View {
       .on_key_down((e, cx) => {
         if (e.keystroke === "cmd-enter" || e.keystroke === "ctrl-enter") { save(cx); cx.stop_propagation(); }
       })
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child(editing ? `Edit job · ${editing.id}` : title || prompt ? "Add a job · draft" : "Add a job"))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(v_flex().id("add-body").flex_1().min_h(0).pr(8).overflow_y_scrollbar().child(v_flex().flex_none().w_full()
+      .child(h_flex().items_center().gap(8).child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(editing ? `Edit job · ${editing.id}` : title || prompt ? "Add a job · draft" : "Add a job"))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")))
+      .child(v_flex().id("add-body").flex_1().min_h(0).pr(12).overflow_y_scrollbar().child(v_flex().flex_none().w_full()
       .child(label("Prompt"))
       .child(Textarea.new(this.prompt).w_full().h(150).p(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8))
       .child(h_flex().items_end().gap(8)
@@ -2739,14 +2712,14 @@ export default class UsageQueue extends View {
           });
         })))
       .child(label("Priority"))
-      .child(h_flex().gap(6).children([1, 2, 3].map((n) => chip(t, `prio-${n}`, ["", "1 · high", "2 · normal", "3 · low"][n],
+      .child(h_flex().gap(6).flex_wrap().children([1, 2, 3].map((n) => chip(t, `prio-${n}`, ["", "1 · high", "2 · normal", "3 · low"][n],
         this.priority === n, (_e, cx) => { this.priority = n; this.keepDraft(cx); cx.notify(); }))))
       .child(label("Permissions"))
-      .child(h_flex().gap(6).children(Object.entries(PERMISSION_PROFILES).map(([profile, info]) => chip(t,
+      .child(h_flex().gap(6).flex_wrap().children(Object.entries(PERMISSION_PROFILES).map(([profile, info]) => chip(t,
         `permissions-${profile}`, info.label, this.permissions === profile,
         (_e, cx) => { this.permissions = profile; this.keepDraft(cx); cx.notify(); }, info.description))))
       .child(label("When it's done"))
-      .child(h_flex().gap(6).children(["off", "review", "merge"].map((m) => chip(t, `addpr-${m}`, PR_MODE_TEXT[m],
+      .child(h_flex().gap(6).flex_wrap().children(["off", "review", "merge"].map((m) => chip(t, `addpr-${m}`, PR_MODE_TEXT[m],
         this.prMode === m, (_e, cx) => { this.prMode = m; this.keepDraft(cx); cx.notify(); },
         m === "off" ? null : `Open a PR and address trusted reviewers' feedback (up to ${MAX_ROUNDS} rounds).${m === "merge" ? " Approval from a trusted reviewer or your own 👍 merges it." : ""}`))))
       .when(waitOptions.length > 0, (el) => el
@@ -2759,7 +2732,7 @@ export default class UsageQueue extends View {
         ? `Saves over ${editing.id}.json; it keeps its id. ⌘↵ saves.${allocationFor(editing, data.state) ? " Saving a change clears its allocation and Auto: choose them again after; saving with nothing changed keeps them." : ""}`
         : `Saved as a file in ${paths().jobs}. ⌘↵ adds it. Esc or Close keeps this as a draft.`))
       ))
-      .child(h_flex().pt(16).gap(8)
+      .child(h_flex().pt(16).gap(8).flex_wrap()
         .when(!editing && Boolean(title || prompt), (el) => el.child(button(t, "clear", "Clear", "secondary", (_e, cx) => this.clearDraft(cx))))
         .child(div().flex_1())
         .child(editing
