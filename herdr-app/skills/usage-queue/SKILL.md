@@ -30,7 +30,8 @@ it is the request:
   its reserve." or "…; allowance unknown, so Auto may not launch."). Name what needs the user
   and what to do, with the PR link. Phones read this, so keep it short;
 - `list`, or "show me everything": run `list` (`list --all` to include jobs finished more than
-  2 days ago) and summarise;
+  2 days ago) and summarise, including each allocated job's agent, model and effort (thinking
+  level);
 - `status <id>`: run `status <id>` and summarise.
 
 ## The command
@@ -46,7 +47,7 @@ it, refuses a job that would never launch, and writes the file atomically.
 |---|---|
 | `add --prompt "…" --title "…"` | Queue a job. Prints its id. |
 | `status` (or `summary`) | The queue at a glance: counts, allowance per agent, unfinished jobs most urgent first, done today |
-| `list [--all]` | Every job, where it is and when (`--all`: also those done over 2 days ago) |
+| `list [--all]` | Every job, where it is, when, and its model and effort (`--all`: also those done over 2 days ago) |
 | `status <id>` | One job: allocation, launch, PR, recent history |
 | `validate [<id>…]` | Check job files (all by default) |
 
@@ -110,11 +111,13 @@ paused, allowance, allowanceError? }`; needs-you rows in `active` carry `next` a
 
 `list` shows each job's phase: `needs-allocation`, `saved`, `auto`, `waiting` (on another
 job), `working`, `braked` (paused at the allowance reserve; it resumes by itself), `pr`,
-`needs-you`, `done`, and its most relevant time ("merged 2h ago", "working for 14m", "queued
-3h ago"; in `--json`, `at` in ms and `atKind`: `finished`, `launched` or `queued`). Unfinished
-jobs come first by priority, then finished ones, newest first; jobs finished more than 2 days ago
-are left out (its last line says how many) unless `--all`. `status <id>` adds the branch,
-worktree folder, PR number and recent events, with times. Allowance is in the `status` summary only.
+`needs-you`, `done`, its most relevant time ("merged 2h ago", "working for 14m", "queued
+3h ago"; in `--json`, `at` in ms and `atKind`: `finished`, `launched` or `queued`), and, once
+allocated, its agent, model and effort (thinking level; in `--json`, `agent`, `model` and
+`effort`, or `null` before allocation). Unfinished jobs come first by priority, then finished
+ones, newest first; jobs finished more than 2 days ago are left out (its last line says how
+many) unless `--all`. `status <id>` adds the branch, worktree folder, PR number and recent
+events, with times. Allowance is in the `status` summary only.
 
 ## Don't
 
