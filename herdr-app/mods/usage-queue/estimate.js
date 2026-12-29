@@ -1,6 +1,6 @@
 // The estimate: a big model reads a job and recommends a model, effort and size per agent.
 
-import { agentOf, modelOf } from "./catalog.js";
+import { agentOf, effortsOf, modelOf } from "./catalog.js";
 
 export const SIZES = ["s", "m", "l"];
 export const SIZE_TEXT = { s: "under 15 minutes of agent work", m: "15 to 60 minutes", l: "over an hour" };
@@ -15,7 +15,7 @@ export const SIZE_TEXT = { s: "under 15 minutes of agent work", m: "15 to 60 min
 export function estimatePrompt(job, catalog, lights, repo = "") {
   const agents = job.agents.map((id) => agentOf(catalog, id)).filter(Boolean);
   const routes = agents.map((a) =>
-    `- ${a.id} (${a.name}): models ${a.models.map((m) => `${m.id} [${m.tier}]`).join(", ")}; efforts ${a.efforts.join(", ")}`);
+    `- ${a.id} (${a.name}): models ${a.models.map((m) => `${m.id} [${m.tier}; efforts ${effortsOf(a, m.id).join(", ")}]`).join(", ")}`);
   return [
     "You are choosing how to run a queued coding job on subscription coding agents.",
     "Do not run shell commands and do not change any files: everything you need is below.",
@@ -92,7 +92,7 @@ export function parseEstimate(stdout, catalog, jobAgents) {
     const agent = agentOf(catalog, r?.agent);
     if (!agent || !jobAgents.includes(agent.id) || routes.some((x) => x.agent === agent.id)) continue;
     const model = modelOf(agent, r.model) ? r.model : null;
-    const effort = agent.efforts.includes(r.effort) ? r.effort : null;
+    const effort = effortsOf(agent, r.model).includes(r.effort) ? r.effort : null;
     if (!model || !effort) continue;
     routes.push({
       agent: agent.id, model, effort,

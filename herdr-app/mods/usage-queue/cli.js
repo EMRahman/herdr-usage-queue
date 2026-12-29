@@ -15,7 +15,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { agentOf, DEFAULT_CATALOG, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
+import { agentOf, DEFAULT_CATALOG, effortsOf, mergeCatalog, modelOf, PERMISSION_PROFILES, supportsPermissions } from "./catalog.js";
+import { withModels } from "./models.js";
 import { agentLights, allocationFor, blockedBy, finishedAt, isFinished, jobId, pinnedRoute, readJob, waitFor } from "./queue.js";
 import { problemsOf } from "./problems.js";
 import { judgeAll, LIGHT_WORD, minHeadroomOf, poolsFromReport, reserveOf } from "./rule.js";
@@ -62,7 +63,8 @@ export function checkJob(id, text, { jobs = [], state = { jobs: {} }, catalog = 
   }
   for (const [agentId, effort] of Object.entries(job.effort)) {
     const agent = agentOf(catalog, agentId);
-    if (agent && !agent.efforts.includes(effort)) errors.push(`${agent.name} has no effort "${effort}". Known: ${agent.efforts.join(", ")}.`);
+    const efforts = effortsOf(agent, job.model[agentId]);
+    if (agent && !efforts.includes(effort)) errors.push(`${agent.name} has no effort "${effort}"${job.model[agentId] ? ` for ${job.model[agentId]}` : ""}. Known: ${efforts.join(", ")}.`);
   }
   const unsupported = job.agents.map((a) => agentOf(catalog, a)).filter((a) => a && !supportsPermissions(a, job.permissions));
   if (unsupported.length) {
@@ -365,7 +367,7 @@ const readJSON = (path, fallback) => { try { return JSON.parse(readFileSync(path
 function loadAll(base) {
   const state = readJSON(join(base, "state.json"), { jobs: {} });
   if (!state.jobs) state.jobs = {};
-  const catalog = mergeCatalog(readJSON(join(base, "catalog.json"), null));
+  const catalog = withModels(mergeCatalog(readJSON(join(base, "catalog.json"), null)), readJSON(join(base, "models.json"), null));
   const dir = join(base, "jobs");
   const files = existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".json")).sort() : [];
   const jobs = [], problems = [], texts = new Map();

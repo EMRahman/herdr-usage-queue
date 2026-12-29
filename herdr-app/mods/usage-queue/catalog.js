@@ -1,5 +1,8 @@
 // The coding agents the queue can route to: how to start each, its models and efforts, and
 // which pool each model draws on. `catalog.json` in the data folder overrides any agent by id.
+// `list` is how to ask an agent for its models (see models.js), which then replace the ones here.
+
+import { EFFORTS } from "./models.js";
 
 /** Tiers, most capable first. Only "big" models run estimates. */
 export const TIERS = ["big", "mid", "small"];
@@ -13,6 +16,8 @@ export const DEFAULT_CATALOG = {
   agents: [
     {
       id: "claude", name: "Claude", run: ["claude"], pool: "claude",
+      // No command lists them; Claude Code keeps its picker's models in a cache file.
+      list: { format: "claude" },
       efforts: ["low", "medium", "high", "xhigh", "max"],
       models: [
         { id: "opus", label: "Opus", tier: "big" },
@@ -27,6 +32,7 @@ export const DEFAULT_CATALOG = {
     },
     {
       id: "codex", name: "Codex", run: ["codex", "--no-daemon"], pool: "codex",
+      list: { format: "codex", command: ["codex", "debug", "models"] },
       efforts: ["low", "medium", "high", "xhigh", "max"],
       models: [
         { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", tier: "big" },
@@ -45,12 +51,14 @@ export const DEFAULT_CATALOG = {
       id: "agy", name: "Antigravity", run: ["agy"],
       // No fixed pool: each model draws on the Antigravity group that lists it.
       poolPrefix: "antigravity/",
+      list: { format: "agy", command: ["agy", "models"] },
       efforts: ["low", "medium", "high"],
       models: [
         { id: "gemini-4-neon", label: "Gemini Neon", tier: "big" },
         { id: "claude-opus-5-5", label: "Claude Opus 5.5", tier: "big" },
         { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", tier: "mid" },
-        { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", tier: "small" },
+        // `replaces`: retired ids whose saved allocations now run on this model.
+        { id: "gemini-helium", label: "Gemini Helium", tier: "small", replaces: ["gemini-3.8-flash"] },
       ],
       flags: { model: ["--model", "{model}-{effort}"], effort: [] },
       permissions: { plan: ["--mode", "plan"], edit: ["--mode", "accept-edits"] },
@@ -75,7 +83,19 @@ export function mergeCatalog(override) {
 }
 
 export const agentOf = (catalog, id) => catalog.agents.find((a) => a.id === id) ?? null;
-export const modelOf = (agent, id) => agent?.models.find((m) => m.id === id) ?? null;
+/** An agent's model by id, or the one that replaced it. */
+export const modelOf = (agent, id) => agent?.models.find((m) => m.id === id)
+  ?? agent?.models.find((m) => m.replaces?.includes(id)) ?? null;
+
+/** The efforts a model takes: its own, else its agent's. */
+export const effortsOf = (agent, modelId) => modelOf(agent, modelId)?.efforts ?? agent?.efforts ?? [];
+
+/** `effort` if the model takes it, else the nearest below that it does, else its lowest. */
+export function fitEffort(agent, modelId, effort) {
+  const efforts = effortsOf(agent, modelId);
+  if (efforts.includes(effort)) return effort;
+  return efforts.filter((e) => EFFORTS.indexOf(e) < EFFORTS.indexOf(effort)).at(-1) ?? efforts[0];
+}
 
 /** A model name without its version numbers: "Gemini 4 Neon" → "gemini neon". */
 const unversioned = (name) => name.toLowerCase().split(/\s+/).filter((word) => !/^\d+(\.\d+)*$/.test(word)).join(" ");
@@ -114,7 +134,7 @@ export function launchArgv(agent, model, effort, permissions = "default") {
   if (!supportsPermissions(agent, permissions)) {
     throw new Error(`${agent?.name ?? "This agent"} does not support the ${permissions} permission profile.`);
   }
-  const vars = { model, effort };
+  const vars = { model: modelOf(agent, model)?.id ?? model, effort };
   return [
     ...agent.run,
     ...(model ? fill(agent.flags?.model ?? [], vars) : []),
@@ -141,7 +161,8 @@ export function estimateArgv(agent, model, effort, prompt) {
 export const estimators = (catalog) => catalog.agents.flatMap((agent) =>
   agent.estimate ? agent.models.filter((m) => m.tier === "big").map((m) => ({ agent, model: m })) : []);
 
-/** The effort an estimator runs at: high, or the agent's highest below that. */
-export function estimatorEffort(agent) {
-  return agent.efforts.includes("high") ? "high" : agent.efforts.at(-1);
+/** The effort an estimator runs at: high, or the model's highest without it. */
+export function estimatorEffort(agent, modelId) {
+  const efforts = effortsOf(agent, modelId);
+  return efforts.includes("high") ? "high" : efforts.at(-1);
 }

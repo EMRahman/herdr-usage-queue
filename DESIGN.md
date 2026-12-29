@@ -447,6 +447,7 @@ JSON files for v1, built so they can move to a database (likely SQLite) later.
 | Events: estimated, approved, launched, finished, cost | `history/<date>.jsonl`, append-only | Only the mod |
 | Per-job problem detail: full stderr, argv, git state (redacted) | `logs/<id>.log`, append-only; deleted 7 days after the job finishes | Only the mod |
 | Agent and model overrides (optional) | `catalog.json` | You |
+| The models and efforts each agent last said it offers | `models.json` | Only the mod |
 
 All in `~/.config/herdr-app/usage-queue/`: outside `mods/`, because Herdr reloads a mod whenever
 a file in its folder changes, and inside the app home, where mods may write files.

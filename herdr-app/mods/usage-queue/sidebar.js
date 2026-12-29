@@ -31,7 +31,7 @@ export function queuedStatus({ allocation, wait, judgement, operation, paused, h
   if (judgement.light === "red") {
     const reason = !judgement.reading && Number.isFinite(judgement.headroom)
       ? judgement.headroom > 0 ? "Below launch headroom" : "At reserve"
-      : "Allowance unavailable";
+      : judgement.reading === "unlisted" ? "Model unavailable" : "Allowance unavailable";
     return status(allocation.auto ? `Auto · ${reason.toLowerCase()}` : reason, judgement.reason);
   }
   if (!allocation.auto) return status("Ready to launch manually", judgement.reason, judgement.light);

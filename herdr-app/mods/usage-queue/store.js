@@ -6,6 +6,7 @@
 //   <app home>/usage-queue/history/<day>.jsonl what happened, append-only (this mod only)
 //   <app home>/usage-queue/logs/<id>.log       a job's problems in detail (see problems.js); removed 7 days after it finishes
 //   <app home>/usage-queue/catalog.json        optional: agent and model overrides
+//   <app home>/usage-queue/models.json         the models each agent last said it offers (this mod only)
 //
 // Outside mods/, because Herdr reloads a mod whenever a file in its folder changes.
 
@@ -14,6 +15,7 @@ import { createHash } from "crypto";
 import { appHome, exec, home, readTextFile, setShared, shared, writeTextFile } from "herdr";
 import { mergeCatalog } from "./catalog.js";
 import { expiredLogs } from "./cleanup.js";
+import { newestCache, noteAnswers, parseModels, staleLists, withModels } from "./models.js";
 import { clear, envSecrets, logEntry, problemEvent, raise, redact } from "./problems.js";
 import { allocationFor, finishedAt, isFinished, readJob } from "./queue.js";
 import { checkIn, CONSUMERS_KEY, contractUsable, poolsFromContract, poolsFromReport, WINDOWS_KEY } from "./rule.js";
@@ -25,7 +27,7 @@ export const paths = () => {
   const base = `${appHome()}/usage-queue`;
   return {
     base, jobs: `${base}/jobs`, history: `${base}/history`, logs: `${base}/logs`, state: `${base}/state.json`,
-    catalog: `${base}/catalog.json`, draft: `${base}/draft.json`,
+    catalog: `${base}/catalog.json`, models: `${base}/models.json`, draft: `${base}/draft.json`,
   };
 };
 
@@ -188,9 +190,45 @@ export async function saveDraft(draft) {
 }
 
 export async function loadCatalog() {
-  const text = await readTextFile(paths().catalog);
-  if (text === null) return mergeCatalog(null);
-  try { return mergeCatalog(JSON.parse(text)); } catch { return mergeCatalog(null); }
+  return withModels(mergeCatalog(await readJson(paths().catalog)), await readJson(paths().models));
+}
+
+/** A JSON file's content, or null when it's missing or broken. */
+async function readJson(path) {
+  try { return JSON.parse(await readTextFile(path)); } catch { return null; }
+}
+
+/** The newest model catalog Claude Code cached (one per account), or null. */
+async function claudeModelCache() {
+  const dir = `${home()}/.claude/cache/model-catalog`;
+  const names = (await fs.readdir(dir)).filter((n) => n.endsWith("-cc.json"));
+  return newestCache(await Promise.all(names.map((n) => readTextFile(`${dir}/${n}`))));
+}
+
+/** Asks each agent which models it offers and saves the answers. `installed`: agent ids to ask, or
+ *  null for all. Resolves with { stale, unsized }, what to tell the user (see models.js). */
+export async function refreshModels(installed = null) {
+  const catalog = mergeCatalog(await readJson(paths().catalog));
+  const asked = catalog.agents.filter((a) => a.list && (!installed || installed.has(a.id)));
+  const answers = await Promise.all(asked.map(async ({ id, list }) => {
+    try {
+      if (!list.command) {
+        const cache = await claudeModelCache();
+        return { id, models: parseModels(list.format, cache?.text), at: cache?.at };
+      }
+      const r = await exec(list.command[0], list.command.slice(1), { timeout: 60_000 });
+      return { id, models: r.code === 0 ? parseModels(list.format, r.stdout) : null };
+    } catch {
+      return { id, models: null };
+    }
+  }));
+  await ensureFolders();
+  const path = paths().models;
+  const before = await readTextFile(path);
+  const now = Date.now();
+  const { saved, unsized } = noteAnswers(catalog, await readJson(path), answers, now);
+  await writeTextFile(path, JSON.stringify(saved, null, 2) + "\n", before);
+  return { stale: staleLists(asked, saved, now), unsized };
 }
 
 /** "~/x" → "/Users/me/x". */
