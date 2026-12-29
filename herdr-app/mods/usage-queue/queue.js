@@ -1,7 +1,7 @@
 // Jobs in the launch queue and launch history.
 // Pure: job files, state and judgements in; lists and choices out.
 
-import { agentOf, estimators, modelOf, PERMISSION_PROFILES, poolFor, poolsOfAgent, supportsPermissions } from "./catalog.js";
+import { agentOf, effortsOf, estimators, modelOf, PERMISSION_PROFILES, poolFor, poolsOfAgent, supportsPermissions } from "./catalog.js";
 import { baseOf } from "./base.js";
 import { prModeOf } from "./review.js";
 import { better } from "./rule.js";
@@ -145,6 +145,9 @@ export function routeStatus(catalog, route, pools, judged, permissions = "defaul
   if (agent && !supportsPermissions(agent, permissions)) {
     const label = PERMISSION_PROFILES[permissions]?.label ?? permissions;
     return { agent, pool: null, judgement: { light: "red", reason: `${agent.name} does not support the ${label} permission profile` } };
+  }
+  if (agent?.listed && !modelOf(agent, route.model)) {
+    return { agent, pool: null, judgement: { light: "red", reading: "unlisted", reason: `${agent.name} no longer offers ${route.model}: choose another model` } };
   }
   const pool = agent ? poolFor(agent, route.model, pools) : null;
   const judgement = pool ? judged[pool.id] : null;
@@ -384,7 +387,8 @@ export function defaultRoute(catalog, agentId) {
   const agent = agentOf(catalog, agentId);
   if (!agent?.models.length) return null;
   const model = agent.models.find((m) => m.tier === "mid") ?? agent.models[0];
-  const effort = agent.efforts.includes("medium") ? "medium" : agent.efforts[Math.min(1, agent.efforts.length - 1)];
+  const efforts = effortsOf(agent, model.id);
+  const effort = efforts.includes("medium") ? "medium" : efforts[Math.min(1, efforts.length - 1)];
   return { agent: agent.id, model: model.id, effort, size: "m", why: "" };
 }
 
@@ -408,7 +412,7 @@ export function pinnedRoute(catalog, job) {
     const agent = agentOf(catalog, id);
     const model = job.model?.[id];
     const effort = job.effort?.[id];
-    if (agent && modelOf(agent, model) && agent.efforts.includes(effort)) {
+    if (agent && modelOf(agent, model) && effortsOf(agent, model).includes(effort)) {
       return { agent: id, model, effort, size: "m", why: "Set in the job file." };
     }
   }

@@ -1,6 +1,6 @@
 // The job title: suggested from the prompt by the cheapest model there is, unless typed by hand.
 
-import { estimateArgv, poolFor, TIERS } from "./catalog.js";
+import { effortsOf, estimateArgv, poolFor, TIERS } from "./catalog.js";
 import { answerText } from "./estimate.js";
 
 const MAX_TITLE = 60;
@@ -41,7 +41,7 @@ export function titleChoices(catalog, { installed = null, pools = [], judged = {
     if (!model) continue;
     const pool = poolFor(agent, model.id, pools);
     const light = pool ? judged[pool.id]?.light : null;
-    choices.push({ agent, model, effort: agent.efforts[0], light });
+    choices.push({ agent, model, effort: effortsOf(agent, model.id)[0], light });
   }
   // TIERS runs most capable first, so the smallest tier ranks lowest.
   const rank = (c) => (TIERS.length - 1 - TIERS.indexOf(c.model.tier)) * 10 + (c.light === "red" ? 4 : 0)

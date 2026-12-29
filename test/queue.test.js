@@ -12,7 +12,7 @@ const agent = (id) => catalog.agents.find((a) => a.id === id);
 const pools = [
   { id: "claude", windows: [] },
   { id: "codex", windows: [] },
-  { id: "antigravity/gemini-models", models: ["Gemini 4 Neon", "Gemini 3.8 Flash"], windows: [] },
+  { id: "antigravity/gemini-models", models: ["Gemini Neon", "Gemini Carbon", "Gemini Helium", "Gemini Hydrogen"], windows: [] },
   { id: "antigravity/claude-and-gpt-models", models: ["Claude Opus 5.5", "Claude Sonnet 5.5"], windows: [] },
 ];
 const j = (light, extra = {}) => ({ light, waste: 0, headroom: 30, urgency: 0, reason: light, ...extra });
@@ -35,6 +35,15 @@ describe("catalog", () => {
     expect(poolFor(old, "neon", listing("Gemini 5 Neon", "Gemini Neon"))).toBeNull();
   });
 
+  test("an allocation saved with a retired model runs on its replacement", () => {
+    expect(poolFor(agent("agy"), "gemini-3.8-flash", pools).id).toBe("antigravity/gemini-models");
+    expect(launchArgv(agent("agy"), "gemini-3.8-flash", "high")).toEqual(["agy", "--model", "gemini-helium-high"]);
+    const job = { id: "old", hash: "h", agents: ["agy"], priority: 3 };
+    const route = { agent: "agy", model: "gemini-3.8-flash", effort: "high" };
+    const state = { jobs: { old: { approval: { hash: "h", auto: true, route } } } };
+    expect(dueToLaunch([job], state, catalog, pools, { "antigravity/gemini-models": j("yellow") })).toEqual([job]);
+  });
+
   test("launch and estimate commands", () => {
     expect(launchArgv(agent("claude"), "sonnet", "medium")).toEqual(["claude", "--model", "sonnet", "--effort", "medium"]);
     expect(launchArgv(agent("codex"), "gpt-6.2-sol", "high"))
@@ -48,11 +57,11 @@ describe("catalog", () => {
     const claude = launchArgv(agent("claude"), "sonnet", "medium");
     expect(startArgs(agent("claude"), claude, "Do it")).toEqual({ argv: claude, task: "Do it" });
     // agy refuses a plain prompt argument, which is how Herdr passes `task`.
-    const agy = launchArgv(agent("agy"), "gemini-3.8-flash", "medium");
+    const agy = launchArgv(agent("agy"), "gemini-helium", "medium");
     expect(startArgs(agent("agy"), agy, "Do it\n--- then stop")).toEqual({
-      argv: ["agy", "--model", "gemini-3.8-flash-medium", "--prompt-interactive=Do it\n--- then stop"],
+      argv: ["agy", "--model", "gemini-helium-medium", "--prompt-interactive=Do it\n--- then stop"],
     });
-    expect(agy).toEqual(["agy", "--model", "gemini-3.8-flash-medium"]);
+    expect(agy).toEqual(["agy", "--model", "gemini-helium-medium"]);
     expect(startArgs(agent("agy"), agy, undefined)).toEqual({ argv: agy, task: undefined });
   });
 

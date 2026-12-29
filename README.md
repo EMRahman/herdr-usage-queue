@@ -72,9 +72,10 @@ Run `$Q --help` for all options (`--agents`, `--model`, `--effort`, `--priority`
 - **Settings** (gear icon in the panel header): pause/resume Auto, concurrency (one per agent or one per model), agent self-allocation, reserve thresholds, polling timings, trusted reviewers, and GitHub API budget.
 - **Trusted reviewers** defaults to `chatgpt-codex-connector[bot]`. Enter comma-separated GitHub logins and click **Save**. Only listed accounts can approve with a 👍 reaction, an approving review, or a PR comment saying “Didn't find any major issues.” Your own 👍 also counts. The agent receives inline comments, change requests, and PR comments only from listed accounts, with your own comments excluded. Leave the list empty and save to accept only your own 👍 and send no review feedback.
 - **Data folder**: `~/.config/herdr-app/usage-queue/` holds `jobs/*.json`, `state.json`, `history/*.jsonl`, and `logs/<job>.log`.
-- **Agents & models**: override defaults in [herdr-app/mods/usage-queue/catalog.js](herdr-app/mods/usage-queue/catalog.js) by writing `~/.config/herdr-app/usage-queue/catalog.json` (each entry replaces an agent by `id`):
+- **Models** come from the agents themselves, checked hourly: `codex debug models`, `agy models`, and Claude Code's own model cache. Each model shows only the efforts it takes. A saved job whose model is withdrawn shows **Model unavailable** until you choose another. The panel warns when an agent's list has been unreadable for 24 hours (or Claude's cache is a week old), and you're told once about a new model whose size the queue doesn't know.
+- **Agent overrides**: change the defaults in [herdr-app/mods/usage-queue/catalog.js](herdr-app/mods/usage-queue/catalog.js) by writing `~/.config/herdr-app/usage-queue/catalog.json` (each entry overrides an agent's fields by `id`). Its `models` set the tiers and are the fallback when an agent can't list its own; add `"list": null` to show only yours. `"tiers": { "<model id>": "big" }` (or `mid`, `small`) sizes a single model; only big ones run estimates:
   ```json
-  { "agents": [{ "id": "codex", "models": [{ "id": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "tier": "big" }] }] }
+  { "agents": [{ "id": "codex", "list": null, "models": [{ "id": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "tier": "big" }] }] }
   ```
 
 ## Develop

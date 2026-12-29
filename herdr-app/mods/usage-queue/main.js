@@ -17,12 +17,13 @@ import {
   agents, checking, closeOverlay, exec, focused, knownAgents, notify, openOverlay, panes, pickFolder, props, run,
   setShared, settings, shared, spaces, terminals, theme, watchFolder,
 } from "herdr";
-import { agentOf, estimatorEffort, launchArgv, mergeCatalog, modelOf, PERMISSION_PROFILES, startArgs } from "./catalog.js";
+import { agentOf, effortsOf, estimatorEffort, fitEffort, launchArgv, mergeCatalog, modelOf, PERMISSION_PROFILES, startArgs } from "./catalog.js";
 import { cleanUpMerged, cleanupEntry } from "./cleanup.js";
 import { DIALOG_WIDTH, dialogWidth, MAP, mapDialogSize, mapGeometry } from "./dialog.js";
 import { SIZES, SIZE_TEXT } from "./estimate.js";
 import { dependencyMap, mapDrop } from "./graph.js";
 import { fetchPR, findPR, mergePR, myLogin, prHead, prResolution, rateLimit } from "./github.js";
+import { MODELS_EVERY_MS } from "./models.js";
 import { problemsOf, stoppedReason } from "./problems.js";
 import { CLEANUP_RETRY_MS, GITHUB_LIMIT, githubLoad, thousands } from "./budget.js";
 import { buildEstimatePrompt, jobTask, launchJob, runEstimate } from "./launch.js";
@@ -39,7 +40,7 @@ import { suggestTitle, titleChoices } from "./title.js";
 import { shortDuration, TIMING, timingOf } from "./timing.js";
 import {
   deleteJob, ensureFolders, expandHome, hasProblem, loadCatalog, loadDraft, loadJobs, loadState, logPath, markStopped, paths,
-  pruneLogs, readPools, record, reportProblem, resolveProblem, rewriteJob, saveDraft, setJobArchive, updateState, writeNewJob,
+  pruneLogs, readPools, record, refreshModels, reportProblem, resolveProblem, rewriteJob, saveDraft, setJobArchive, updateState, writeNewJob,
 } from "./store.js";
 import { ago, duration } from "./time.js";
 import { trustedReviewersOf } from "./trusted-reviewers.js";
@@ -144,11 +145,59 @@ async function reloadJobs() {
   changed();
 }
 
+/** Asks the agents for their models, hourly, without holding up the readings. */
+let modelsAskedAt = 0;
+async function refreshModelLists() {
+  if (checking() || Date.now() - modelsAskedAt < MODELS_EVERY_MS) return;
+  modelsAskedAt = Date.now();
+  try {
+    const installed = await installedAgents().catch(() => null);
+    const { stale, unsized } = await refreshModels(installed);
+    data.catalog = await loadCatalog();
+    changed();
+    await reportModelLists(stale, unsized);
+  } catch (e) { // the last lists stay
+    console.warn(`usage-queue: couldn't update the model lists: ${e}`);
+  }
+}
+
+/** Ids of the catalog's agents that are installed. */
+async function installedAgents() {
+  const known = await knownAgents();
+  return new Set(data.catalog.agents.filter((a) => known.some((k) => k.installed && k.run?.[0] === a.run[0])).map((a) => a.id));
+}
+
+const STALE_MODELS = "models-stale-";
+/** The warnings about model lists that stopped updating, for the panel. */
+const staleModelWarnings = () => Object.values(data.state.problems ?? {})
+  .filter((p) => p.code.startsWith(STALE_MODELS)).map((p) => p.message);
+
+/** Warns once about each model list that stopped updating, until it works again, and about each new
+ *  model whose size isn't known. */
+async function reportModelLists(stale, unsized) {
+  for (const { id, message } of stale) {
+    const first = !hasProblem(data.state, null, STALE_MODELS + id);
+    await problemReported(null, { code: STALE_MODELS + id, message, where: "store.refreshModels" });
+    if (first) notify({ title: message, body: "The queue keeps using the last list it read, so new or withdrawn models won't show.", level: "warning" });
+  }
+  const current = new Set(stale.map((s) => STALE_MODELS + s.id));
+  for (const code of Object.keys(data.state.problems ?? {})) {
+    if (code.startsWith(STALE_MODELS) && !current.has(code)) await problemResolved(null, code);
+  }
+  for (const { agent, models } of unsized) {
+    const names = models.map((m) => m.label).join(", ");
+    notify({ title: `New in ${agent.name}: ${names}`, level: "info",
+      body: `Treated as mid-size. To change that, set "tiers" for ${agent.id} in catalog.json (see the README): ${models.map((m) => m.id).join(", ")}.` });
+    await record({ type: "models-unsized", agent: agent.id, models: models.map((m) => m.id) });
+  }
+}
+
 async function refreshReadings() {
   if (reading) return;
   reading = true;
   try {
     data.catalog = await loadCatalog();
+    void refreshModelLists();
     data.pools = await readPools(hasScheduled() || hasRunning());
     data.readAt = Date.now();
     data.readError = "";
@@ -267,7 +316,7 @@ async function doEstimate({ id, hash, agentId, modelId }) {
   const agent = agentOf(data.catalog, agentId);
   const model = modelOf(agent, modelId);
   if (!job || job.hash !== hash || !agent || !model || running.estimates.has(id)) return;
-  const effort = estimatorEffort(agent);
+  const effort = estimatorEffort(agent, model.id);
   running.estimates.set(id, { hash, label: `${agent.name} ${model.label}`, startedAt: Date.now(), error: "" });
   changed();
   const by = { agent: agent.id, model: model.id, effort, label: `${agent.name} ${model.label}` };
@@ -324,7 +373,7 @@ async function doLaunch({ id, hash, auto = false }) {
     data.state = await updateState((st) => { st.jobs[id] = { ...(st.jobs[id] ?? {}), launched: entry }; });
     if (hasProblem(data.state, id, "launch-failed")) await problemResolved(id, "launch-failed");
     await record({ type: "launched", job: id, auto, route, pool: pool?.id ?? null, light: judgement.light, reason: judgement.reason, ...launched });
-    notify({ title: `${auto ? "Allowance is back: launched" : "Launched"}: ${job.title}`, body: `${agent.name} · ${route.model} · ${route.effort} in ${launched.branch}, from ${baseText(launched.base)}`
+    notify({ title: `${auto ? "Allowance is back: launched" : "Launched"}: ${job.title}`, body: `${routeText(route)} in ${launched.branch}, from ${baseText(launched.base)}`
       + (launched.base.note ? `\n${launched.base.note}` : ""), level: launched.base.note ? "warning" : "info" });
   } catch (e) {
     const error = String(e?.message ?? e);
@@ -1549,6 +1598,8 @@ export default class UsageQueue extends View {
       .size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
       .child(header)
       .child(this.lightsRow(t, showPause ? pause() : null))
+      .children(staleModelWarnings().map((text, i) => div().id(`stale-models-${i}`).px(16).pb(6).flex_none().w_full().min_w(0).truncate()
+        .text_size(11.5).text_color(LIGHT.yellow).tooltip(`${text}. The queue keeps using the last list it read.`).child(text)))
       .child(v_flex().id("rows").flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().children(rows));
   }
 
@@ -2204,11 +2255,11 @@ export default class UsageQueue extends View {
     if (agent) {
       els.push(h_flex().pt(8).gap(4).flex_wrap().items_center()
         .child(div().w(52).text_size(11.5).text_color(t.dim).child("Model"))
-        .children(agent.models.map((m) => chip(t, `model-${m.id}`, m.label, route.model === m.id,
-          (_e, cx) => { this.route = { ...route, model: m.id }; cx.notify(); }, m.tier))));
+        .children(agent.models.map((m) => chip(t, `model-${m.id}`, m.label, modelOf(agent, route.model)?.id === m.id,
+          (_e, cx) => { this.route = { ...route, model: m.id, effort: fitEffort(agent, m.id, route.effort) }; cx.notify(); }, m.tier))));
       els.push(h_flex().pt(4).gap(4).flex_wrap().items_center()
         .child(div().w(52).text_size(11.5).text_color(t.dim).child("Effort"))
-        .children(agent.efforts.map((e) => chip(t, `effort-${e}`, e, route.effort === e,
+        .children(effortsOf(agent, route.model).map((e) => chip(t, `effort-${e}`, e, route.effort === e,
           (_e, cx) => { this.route = { ...route, effort: e }; cx.notify(); }))));
     }
     return els;
@@ -2447,10 +2498,7 @@ export default class UsageQueue extends View {
     cx.timer.after(200, () => this.prompt.focus());
     cx.spawn(async (cx) => {
       try {
-        const known = await knownAgents();
-        this.installed = new Set(data.catalog.agents
-          .filter((a) => known.some((k) => k.installed && k.run?.[0] === a.run[0]))
-          .map((a) => a.id));
+        this.installed = await installedAgents();
         // A job being edited keeps the agents its file names, installed or not.
         if (!this.editing) {
           if (!this.draftHadAgents) {
